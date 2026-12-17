@@ -1,0 +1,14 @@
+# Secrets & local runtime state (contains API keys and local job history)
+config.json
+state.json
+translate_state.json
+
+# Virtualenv, caches, logs, temp audio
+venv/
+work/
+logs/
+inbox/
+**/__pycache__/
+*.pyc
+*.tmp
+.DS_Store

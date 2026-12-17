@@ -1,0 +1,17 @@
+# MIF31 – Insertion professionnelle
+insertion professionnelle = hướng nghiệp
+stage = kỳ thực tập
+convention de stage = hợp đồng thực tập
+alternance = hình thức vừa học vừa làm
+entretien = buổi phỏng vấn
+curriculum vitae = sơ yếu lý lịch (CV)
+lettre de motivation = thư xin việc
+offre d'emploi = tin tuyển dụng
+recruteur = nhà tuyển dụng
+entreprise = doanh nghiệp
+tuteur = người hướng dẫn
+rapport de stage = báo cáo thực tập
+compétence = kỹ năng
+UE = học phần (UE)
+crédits ECTS = tín chỉ ECTS
+emploi du temps = thời khoá biểu

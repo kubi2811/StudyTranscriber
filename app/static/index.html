@@ -1,0 +1,1224 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StudyTranscriber</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem("st_theme") || "black";</script>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f5f4f0; --card: #ffffff; --ink: #1c1c1e; --muted: #6c6c72; --line: #e4e2dc;
+    --accent: #2d62e0; --accent-soft: #e8eefc; --ok: #1d8348; --ok-soft: #e4f4ea;
+    --warn: #a86400; --warn-soft: #fbf0dc; --err: #c0392b; --err-soft: #fbe6e3;
+    --chip: #f0efeb; --bar: #e9e7e1; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  :root[data-theme="black"] {
+    color-scheme: dark;
+    --bg: #000000; --card: #0d0d10; --ink: #f0f0f3; --muted: #9898a2; --line: #232329;
+    --accent: #5e8bff; --accent-soft: #15213d; --ok: #46c884; --ok-soft: #10281c;
+    --warn: #eab054; --warn-soft: #2b2010; --err: #ff6b5e; --err-soft: #2e1514;
+    --chip: #16161b; --bar: #1f1f26;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { padding: 20px 24px 8px; max-width: 1100px; margin: 0 auto; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+  header .sub { color: var(--muted); }
+  main { max-width: 1100px; margin: 0 auto; padding: 8px 24px 48px; display: grid; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+  h2 { margin: 0 0 12px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+  h2 .step { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff;
+             font-size: 12px; display: inline-grid; place-items: center; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  code, .mono { font-family: var(--mono); font-size: 12.5px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+           border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.danger { background: var(--err-soft); border-color: var(--err); color: var(--err); font-weight: 600; }
+  button:disabled, button.primary:disabled { opacity: .45; cursor: not-allowed; }
+  button.link { border: none; background: none; color: var(--accent); padding: 2px 4px; }
+  select, input[type=number], input[type=date], textarea {
+    font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line);
+    border-radius: 7px; padding: 5px 7px; }
+  .chip { display: inline-block; background: var(--chip); border-radius: 999px; padding: 1px 8px; font-size: 12px; margin: 1px 2px 1px 0; }
+  .chip.ok { background: var(--ok-soft); color: var(--ok); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.err { background: var(--err-soft); color: var(--err); }
+  .chip.accent { background: var(--accent-soft); color: var(--accent); }
+
+  .guide { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .guide div { background: var(--chip); border-radius: 10px; padding: 10px 12px; }
+  .guide b { display: block; margin-bottom: 2px; }
+  .example { font-family: var(--mono); background: var(--card); border: 1px dashed var(--line); padding: 2px 6px; border-radius: 6px; }
+
+  .pick { display: grid; grid-template-columns: 1.6fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .pick { grid-template-columns: 1fr; } }
+  .memos { border: 1px solid var(--line); border-radius: 10px; max-height: 320px; overflow: auto; }
+  .memo { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .memo:last-child { border-bottom: none; }
+  .memo:hover { background: var(--chip); }
+  .memo .name { font-weight: 500; overflow-wrap: anywhere; }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; display: grid; place-items: center; text-align: center;
+          padding: 24px 12px; min-height: 180px; transition: .15s; }
+  .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .uploads { margin-top: 8px; display: grid; gap: 4px; }
+
+  .drafts { display: grid; gap: 10px; }
+  .draft { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 8px; }
+  .draft .fields { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; }
+  .draft label { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+  .draft select.subject { min-width: 260px; max-width: 100%; }
+  .draft input[type=number] { width: 70px; }
+  .dest { background: var(--chip); border-radius: 8px; padding: 7px 10px; font-size: 13px; overflow-wrap: anywhere; }
+  .dest b { font-family: var(--mono); font-size: 13px; }
+  .row-end { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .empty { color: var(--muted); padding: 10px 0; }
+
+  .trcfg { display: grid; gap: 10px 14px; grid-template-columns: 1fr 1fr auto; align-items: end; margin-bottom: 12px; }
+  .trcfg label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+  .trcfg input { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line);
+                 border-radius: 7px; padding: 6px 8px; width: 100%; }
+  .troptions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; font-size: 13px; }
+  .troptions label { display: flex; align-items: center; gap: 6px; }
+  .troptions input[type=number] { font: inherit; color: var(--ink); background: var(--card);
+                                  border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; }
+  @media (max-width: 720px) { .trcfg { grid-template-columns: 1fr; } }
+  .jobs { display: grid; gap: 12px; }
+  .donebox { border: 1px solid var(--line); border-radius: 12px; }
+  .donebox > summary { cursor: pointer; padding: 10px 14px; display: flex; justify-content: space-between;
+                       align-items: center; gap: 8px; list-style: none; }
+  .donebox > summary::-webkit-details-marker { display: none; }
+  .donebox > summary .arrow { display: inline-block; transition: transform .15s; margin-right: 6px; color: var(--muted); }
+  .donebox[open] > summary .arrow { transform: rotate(90deg); }
+  .donebox .rows { border-top: 1px solid var(--line); max-height: 420px; overflow: auto; }
+  .donerow { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center;
+             padding: 6px 14px; border-bottom: 1px solid var(--line); }
+  .donerow:last-child { border-bottom: none; }
+  .donerow:hover { background: var(--chip); }
+  .donerow .n { font-family: var(--mono); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  .donerow .m { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .donerow .b { display: flex; gap: 4px; flex-wrap: nowrap; }
+  .donerow .b button { padding: 2px 8px; font-size: 12px; }
+  .job { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; }
+  .job .head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+  .job .title { font-weight: 600; font-family: var(--mono); overflow-wrap: anywhere; }
+  .bar { height: 10px; background: var(--bar); border-radius: 999px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; transition: width .6s ease; }
+  .job.done .bar > i { background: var(--ok); }
+  .job.error .bar > i { background: var(--err); }
+  .job.running .bar > i { background-image: linear-gradient(90deg, rgba(255,255,255,.0) 0, rgba(255,255,255,.25) 50%, rgba(255,255,255,0) 100%);
+                          background-size: 200px 100%; animation: shimmer 1.4s linear infinite; background-color: var(--accent); }
+  @keyframes shimmer { from { background-position: -200px 0; } to { background-position: 200px 0; } }
+  .meta-line { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+  .live { font-family: var(--mono); font-size: 12px; background: var(--chip); border-radius: 8px; padding: 8px 10px;
+          max-height: 170px; overflow: auto; white-space: pre-wrap; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  details summary { cursor: pointer; font-weight: 600; }
+  .settings { display: grid; gap: 14px; margin-top: 12px; }
+  .settings textarea { width: 100%; min-height: 110px; font-family: var(--mono); font-size: 12.5px; }
+  .toggle { display: flex; gap: 8px; align-items: flex-start; }
+
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; padding: 16px; }
+  .modal .box { background: var(--card); border-radius: 14px; width: min(900px, 100%); max-height: 88vh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+  .modal .box header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; max-width: none; margin: 0; }
+  .modal pre { margin: 0; padding: 14px 16px; overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg);
+           padding: 8px 14px; border-radius: 10px; font-size: 13px; }
+  .keybox { display: grid; gap: 8px; margin-bottom: 10px; }
+  .keybox-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start; }
+  .keybox-row textarea { width: 100%; min-height: 52px; resize: vertical; font-family: var(--mono); font-size: 12.5px; }
+  .keybox-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  .keylist { display: grid; gap: 6px; }
+  .keyitem { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+             background: var(--chip); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; }
+  .keyitem .kleft { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .keyitem .kerr { color: var(--err); font-size: 12px; overflow-wrap: anywhere; }
+  @media (max-width: 720px) { .keybox-row { grid-template-columns: 1fr; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎙️ StudyTranscriber</h1>
+  <span class="sub">Chép lời bài giảng tiếng Pháp bằng Whisper, chạy ngay trên Mac của cậu</span>
+  <span id="modelWarn" class="chip err" hidden>Không tìm thấy model Whisper</span>
+  <button id="themeToggle" style="margin-left:auto" title="Đổi giao diện Đen / Sáng"></button>
+</header>
+
+<main>
+  <section class="card" id="bfCard">
+    <div class="row-end" style="margin-bottom:8px">
+      <h2 style="margin:0"><span class="step">★</span> Chép lại thư viện cũ bằng Gemini (tổng <span id="bfTotalHours">96,8</span> giờ)</h2>
+      <span class="chip" id="bfStatus">Sẵn sàng</span>
+    </div>
+    <div class="small muted" id="bfProgressText" style="margin-bottom:6px">Đang đọc thư viện…</div>
+    <div class="bar" style="margin-bottom:12px"><i id="bfBar" style="width:0%"></i></div>
+    <div class="keybox">
+      <label class="small muted" for="bfKeyInput">API Key Gemini (Google AI Studio) — hỗ trợ nhiều key, tự đổi khi lỗi/hết hạn mức</label>
+      <div class="keybox-row">
+        <textarea id="bfKeyInput" rows="2" spellcheck="false" placeholder="Dán 1 hoặc nhiều key (mỗi dòng 1 key, hoặc cách nhau bằng dấu phẩy)"></textarea>
+        <div class="keybox-btns">
+          <button id="bfAddKeys">+ Thêm key</button>
+          <button id="bfTestKeys">Kiểm tra tất cả</button>
+        </div>
+      </div>
+      <div class="keylist" id="bfKeyList"></div>
+    </div>
+    <div class="trcfg" style="grid-template-columns: 1fr 1fr 1fr">
+      <label>Giới hạn chạy đợt này (giờ)
+        <input id="bfLimit" type="number" min="0" max="200" step="1" value="30">
+      </label>
+      <label>Độ dài khúc (phút)
+        <input id="bfChunk" type="number" min="0" max="480" step="5" value="10">
+      </label>
+      <label>Số luồng
+        <input id="bfParallel" type="number" min="1" max="6" step="1" value="3">
+      </label>
+    </div>
+    <div class="row-end" style="margin-bottom:8px">
+      <span class="small muted">Mặc định <b>30 giờ</b> đầu (các môn MIF03, MIF06, MIF07…) · nhập <b>0</b> để chạy hết 96,8 giờ. Không ghi đè file Whisper cũ (lưu thêm đuôi <span class="mono">_gemini.md</span>).</span>
+      <div class="actions">
+        <button class="primary" id="bfStart">▶ Start</button>
+        <button class="danger" id="bfStop" disabled>■ Stop</button>
+      </div>
+    </div>
+    <div class="meta-line" id="bfSession" style="margin-bottom:6px"></div>
+    <div class="small" id="bfErr" style="color:var(--err); margin-bottom:6px" hidden></div>
+    <pre class="live" id="bfLog" hidden style="margin:0 0 8px"></pre>
+    <details class="donebox" id="bfBox">
+      <summary><span><span class="arrow">▸</span>Danh sách tất cả <span id="bfCountAll">0</span> buổi trong thư viện</span><span class="small muted" id="bfCountDone"></span></summary>
+      <div class="rows" id="bfList"></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>Quy tắc đặt tên &amp; nơi lưu</h2>
+    <div class="guide">
+      <div>
+        <b>① Tên file ghi âm trên iPhone</b>
+        <span class="example">MIF04 CM03 15-09</span> = môn · loại+số · ngày.<br>
+        Buổi chia 2 file: <span class="example">MIF05 CM02 A 07-09</span>, <span class="example">MIF05 CM02 B 07-09</span> → tự gộp thành 1 bản.
+        Đặt đúng mẫu thì app tự điền hết thông tin.
+      </div>
+      <div>
+        <b>② File chép lời được lưu vào</b>
+        <span class="mono">M1 Doc / &lt;Môn&gt; / CM (hoặc TD) /</span><br>
+        tên <span class="example">MIF04_CM03_2026-09-15.md</span> và <span class="example">.docx</span>.
+        Trùng tên thì tự thêm <span class="mono">_v2</span>, không bao giờ ghi đè.
+      </div>
+      <div>
+        <b>③ Thời gian</b>
+        Khoảng 15–25 phút cho 80 phút ghi âm. Thêm bao nhiêu file cũng được, app chạy lần lượt và tự giữ Mac không ngủ khi đang chép.
+        File gốc (Voice Memos, video OBS) giữ nguyên.
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="step">1</span> Chọn file ghi âm</h2>
+    <div class="pick">
+      <div>
+        <div class="row-end" style="margin-bottom:6px">
+          <span class="muted small">Từ <b>Voice Memos</b> và video <b>OBS</b> (~/Movies) — tick các file cần chép</span>
+          <span>
+            <button class="link" id="reloadMemos">Làm mới</button>
+            <button id="addMemos">Thêm file đã chọn ↓</button>
+          </span>
+        </div>
+        <div class="memos" id="memos"><div class="empty" style="padding:12px">Đang đọc Voice Memos…</div></div>
+      </div>
+      <div>
+        <div class="drop" id="drop">
+          <div>
+            <div style="font-size:26px">⬇︎</div>
+            <div><b>Kéo thả file ghi âm hoặc video vào đây</b></div>
+            <div class="muted small">.m4a .mp3 .wav .mov .mp4 .mkv — thả nhiều file cùng lúc được</div>
+            <div style="margin-top:8px"><button id="browse">Chọn file…</button></div>
+            <input type="file" id="fileInput" accept="audio/*,video/*,.m4a,.mov,.mkv" multiple hidden>
+          </div>
+        </div>
+        <div class="uploads" id="uploads"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="step">2</span> Kiểm tra tên &amp; nơi lưu trước khi chạy</h2>
+    <div class="drafts" id="drafts"><div class="empty">Chưa có file nào. Chọn ở bước 1.</div></div>
+    <div class="row-end" style="margin-top:12px">
+      <span class="muted small" id="draftHint"></span>
+      <button class="primary" id="start" disabled>▶ Bắt đầu chép lời</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span class="step">3</span> Tiến độ</h2>
+    <div class="jobs" id="jobs"><div class="empty">Chưa có lượt chép lời nào.</div></div>
+  </section>
+
+  <section class="card" id="trCard">
+    <h2><span class="step">4</span> Dịch sang tiếng Việt</h2>
+    <div class="trcfg">
+      <label>URL API
+        <input id="trUrl" spellcheck="false" placeholder="https://generativelanguage.googleapis.com/v1beta">
+      </label>
+      <label>Khoá API
+        <input id="trKey" type="password" spellcheck="false" placeholder="dán khoá vào đây">
+      </label>
+      <button id="trLoad">Nạp danh sách model</button>
+    </div>
+    <div class="troptions">
+      <label>Model <select id="trModel" style="min-width:260px"><option value="">— chưa nạp —</option></select></label>
+      <button id="trTest">Dịch thử 1 đoạn</button>
+      <label><input type="checkbox" id="trBi"> kèm câu tiếng Pháp để đối chiếu</label>
+      <label>Mỗi lần gửi
+        <select id="trChunk">
+          <option value="700">~700 từ (an toàn nhất)</option>
+          <option value="1100">~1100 từ (nên dùng)</option>
+          <option value="1800">~1800 từ (nhanh hơn)</option>
+          <option value="2500">~2500 từ</option>
+          <option value="5000">~5000 từ (tiết kiệm lượt gọi — đã thử với Gemini 3.8 Flash)</option>
+          <option value="8000">~8000 từ (liều — từ ~10000 từ model bắt đầu rút gọn)</option>
+        </select>
+      </label>
+      <label>Số luồng
+        <input type="number" id="trParallel" min="1" max="16" step="1" style="width:64px">
+      </label>
+      <label>Trần
+        <input type="number" id="trRpm" min="0" max="600" step="1" style="width:64px"> lượt/phút
+        <span class="small muted">(0 = không giới hạn)</span>
+      </label>
+      <span class="small muted" id="trCfgInfo"></span>
+    </div>
+    <div class="row-end" style="margin-bottom:6px">
+      <span class="small muted">Các bản chép lời tiếng Pháp trong M1 Doc —
+        <button class="link" id="trSelectNew">chọn hết những bản chưa dịch</button>
+        <button class="link" id="trReload">làm mới</button>
+      </span>
+    </div>
+    <div class="memos" id="trFiles"><div class="empty" style="padding:12px">Đang đọc danh sách…</div></div>
+    <div class="row-end" style="margin-top:12px">
+      <span class="muted small" id="trHint"></span>
+      <button class="primary" id="trStart" disabled>▶ Bắt đầu dịch</button>
+    </div>
+    <div class="jobs" id="trJobs" style="margin-top:14px"></div>
+  </section>
+
+  <details class="card">
+    <summary>⚙︎ Cài đặt</summary>
+    <div class="settings">
+      <div class="job" style="padding:10px 12px">
+        <div class="row-end">
+          <label style="display:flex; gap:8px; align-items:center; font-weight:600">
+            Engine chép lời
+            <select id="engineSelect">
+              <option value="whisper">Local Whisper (trên Mac)</option>
+              <option value="gemini">Gemini Transcribe 1 (Google API)</option>
+            </select>
+          </label>
+          <span class="small muted" id="engineHint"></span>
+        </div>
+        <div id="geminiBox" style="display:grid; gap:10px; margin-top:4px">
+          <div style="display:grid; grid-template-columns:1fr auto; gap:8px; align-items:end">
+            <label class="small" style="display:grid; gap:3px; color:var(--muted)">API Key Gemini (Google AI Studio)
+              <input id="gmKey" type="password" spellcheck="false" placeholder="dán API key vào đây" style="font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:7px; padding:6px 8px;">
+            </label>
+            <button id="gmSaveKey">Lưu &amp; Kiểm tra key</button>
+          </div>
+          <div class="troptions" style="margin-bottom:0">
+            <label>Độ dài mỗi khúc gửi (phút)
+              <input type="number" id="gmChunkMin" min="0" max="480" step="5" style="width:76px">
+            </label>
+            <label>Chế độ
+              <select id="gmMode">
+                <option value="verbatim">Verbatim (giữ nguyên lời + timestamp từng từ)</option>
+                <option value="smart">Smart (tự lọc tiếng đệm)</option>
+              </select>
+            </label>
+          </div>
+          <div class="muted small">Mặc định 10 phút (~15k tokens, ổn định khi server đông và dưới trần Free Tier 100k TPM). Nhập 0 để gửi nguyên file không cắt.</div>
+          <label class="toggle">
+            <input type="checkbox" id="gmGlossary">
+            <span><b>Kết hợp từ điển ngữ cảnh (vocab/ + glossary/ + term_fixes)</b><br>
+              <span class="muted small">Tự gom tối đa 1.000 thuật ngữ tiếng Pháp/Anh của môn để gửi vào custom_vocabulary giúp nghe đúng tên riêng &amp; thuật ngữ.</span></span>
+          </label>
+        </div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="autoToggle">
+        <span><b>Tự động chép file mới trong Voice Memos</b><br>
+          <span class="muted small">Khi có file ghi âm mới đặt tên đủ môn · loại+số · ngày, app tự đưa vào hàng chờ (kiểm tra mỗi phút, chỉ khi app đang mở). File cũ không bị chép lại.</span></span>
+      </label>
+      <div>
+        <b>Từ khoá gợi ý cho Whisper theo môn</b>
+        <div class="muted small">Liệt kê thuật ngữ hay dùng của môn (tiếng Pháp/Anh) giúp Whisper nghe đúng hơn.</div>
+        <div style="display:flex; gap:8px; margin:6px 0; flex-wrap:wrap">
+          <select id="vocabSubject"></select>
+          <button id="vocabSave">Lưu từ khoá</button>
+        </div>
+        <textarea id="vocabText" placeholder="Ví dụ: arbre de décision, entropie, Gini, CART, matrice de confusion…"></textarea>
+      </div>
+      <div class="small muted" id="paths"></div>
+    </div>
+  </details>
+</main>
+
+<div class="modal" id="modal" hidden>
+  <div class="box">
+    <header><b id="modalTitle"></b><button id="modalClose">Đóng</button></header>
+    <pre id="modalText"></pre>
+  </div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const mins = (sec) => sec ? `${Math.round(sec / 60)} phút` : "?";
+const clock = (sec) => { if (sec == null || !isFinite(sec)) return "…"; const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} giờ ${m % 60} phút` : `${Math.max(1, m)} phút`; };
+
+let state = { subjects: [], jobs: [], settings: {} };
+let memos = [];
+let drafts = [];
+const selectedMemos = new Set();   // ticked Voice Memos survive the 30 s list refresh
+const folderCache = {};            // subject code -> its sub-folders
+let nextDraftId = 1;
+
+async function api(path, { method = "GET", json, body, headers } = {}) {
+  const opts = { method, headers: { "X-ST": "1", ...(headers || {}) } };
+  if (json !== undefined) { opts.body = JSON.stringify(json); opts.headers["Content-Type"] = "application/json"; }
+  if (body !== undefined) opts.body = body;
+  const res = await fetch(path, opts);
+  const type = res.headers.get("content-type") || "";
+  const data = type.includes("json") ? await res.json() : await res.text();
+  if (!res.ok) throw new Error(data.error || data || res.statusText);
+  return data;
+}
+
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), 3500);
+}
+
+function subjectLabel(code) {
+  const s = state.subjects.find((x) => x.code === code);
+  return s ? `${s.code} – ${s.name}` : code;
+}
+
+/* ---------- step 1: Voice Memos + uploads ---------- */
+
+async function loadMemos() {
+  try { memos = await api("/api/memos"); } catch (e) { memos = []; }
+  renderMemos();
+}
+
+function guessChips(g) {
+  if (!g) return "";
+  return [
+    g.code ? `<span class="chip accent">${esc(g.code)}</span>` : `<span class="chip warn">chưa rõ môn</span>`,
+    `<span class="chip">${esc(g.type)}${g.num ? String(g.num).padStart(2, "0") : ""}${g.part ? " " + esc(g.part) : ""}</span>`,
+    `<span class="chip ${g.date_guessed ? "warn" : ""}">${esc(g.date)}${g.date_guessed ? " ?" : ""}</span>`,
+  ].join("");
+}
+
+function renderMemos() {
+  const box = $("#memos");
+  if (!memos.length) { box.innerHTML = `<div class="empty" style="padding:12px">Không thấy file ghi âm hay video nào.</div>`; return; }
+  const inDraft = new Set(drafts.flatMap((d) => d.sources.map((s) => s.path)));
+  box.innerHTML = memos.map((m, i) => `
+    <label class="memo" data-i="${i}">
+      <input type="checkbox" data-path="${esc(m.path)}" ${inDraft.has(m.path) ? "disabled" : selectedMemos.has(m.path) ? "checked" : ""}>
+      <div>
+        <div class="name">${m.video ? "🎬 " : ""}${esc(m.name)}</div>
+        <div class="small muted">${mins(m.duration)} · ${esc(m.created.replace("T", " "))} ${guessChips(m.guess)}</div>
+      </div>
+      <div>${m.processed ? '<span class="chip ok">đã chép</span>' : inDraft.has(m.path) ? '<span class="chip accent">đã thêm</span>' : ""}</div>
+    </label>`).join("");
+  box.querySelectorAll("input[type=checkbox]").forEach((cb) => {
+    cb.onchange = () => (cb.checked ? selectedMemos.add(cb.dataset.path) : selectedMemos.delete(cb.dataset.path));
+  });
+}
+
+$("#reloadMemos").onclick = loadMemos;
+$("#addMemos").onclick = () => {
+  const picked = memos.filter((m) => selectedMemos.has(m.path));
+  if (!picked.length) return toast("Chưa tick file nào");
+  selectedMemos.clear();
+  picked.forEach((m) => addSource({ path: m.path, name: m.name, duration: m.duration }, m.guess));
+};
+
+const drop = $("#drop");
+$("#browse").onclick = () => $("#fileInput").click();
+$("#fileInput").onchange = (e) => { [...e.target.files].forEach(uploadFile); e.target.value = ""; };
+["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => [...e.dataTransfer.files].forEach(uploadFile));
+
+function uploadFile(file) {
+  const row = document.createElement("div");
+  row.innerHTML = `<div class="small">${esc(file.name)} <span class="muted">đang tải lên…</span></div><div class="bar"><i style="width:0%"></i></div>`;
+  $("#uploads").prepend(row);
+  const xhr = new XMLHttpRequest();
+  xhr.open("PUT", "/api/upload?name=" + encodeURIComponent(file.name));
+  xhr.setRequestHeader("X-ST", "1");
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) row.querySelector("i").style.width = (100 * e.loaded / e.total).toFixed(0) + "%"; };
+  xhr.onload = () => {
+    let data; try { data = JSON.parse(xhr.responseText); } catch { data = { error: xhr.responseText }; }
+    if (xhr.status !== 200) { row.querySelector(".muted").textContent = "lỗi: " + (data.error || xhr.status); return; }
+    row.remove();
+    addSource({ path: data.path, name: data.name, duration: data.duration }, data.guess);
+  };
+  xhr.onerror = () => (row.querySelector(".muted").textContent = "lỗi khi tải lên");
+  xhr.send(file);
+}
+
+/* ---------- step 2: drafts ---------- */
+
+function draftKey(d) { return d.code && d.num ? `${d.code}|${d.type}|${d.num}|${d.date}` : null; }
+
+function addSource(src, g) {
+  if (drafts.some((d) => d.sources.some((s) => s.path === src.path))) return;
+  const item = { code: g?.code || "", type: g?.type === "TP" ? "TD" : (g?.type || "CM"), num: g?.num || "", date: g?.date || "", dateGuessed: !!g?.date_guessed, folder: "" };
+  ensureFolders(item.code).then(renderDrafts);
+  const key = draftKey(item);
+  const same = key && drafts.find((d) => draftKey(d) === key);
+  const source = { ...src, part: g?.part || null };
+  if (same) {
+    same.sources.push(source);
+    same.sources.sort((a, b) => (a.part || "").localeCompare(b.part || "") || a.name.localeCompare(b.name));
+  } else {
+    drafts.push({ id: nextDraftId++, sources: [source], ...item });
+  }
+  renderDrafts(); renderMemos();
+}
+
+function renderDrafts() {
+  const box = $("#drafts");
+  if (!drafts.length) {
+    box.innerHTML = `<div class="empty">Chưa có file nào. Chọn ở bước 1.</div>`;
+    $("#start").disabled = true; $("#draftHint").textContent = ""; return;
+  }
+  const opts = (sel) => `<option value="">— Chọn môn —</option>` + state.subjects.map((s) => `<option value="${esc(s.code)}" ${s.code === sel ? "selected" : ""}>${esc(s.code)} – ${esc(s.name)}</option>`).join("");
+  box.innerHTML = drafts.map((d) => `
+    <div class="draft" data-id="${d.id}">
+      <div class="row-end">
+        <div>${d.sources.map((s) => `<span class="chip">🎙️ ${esc(s.name)} · ${mins(s.duration)}${s.part ? ` · phần ${esc(s.part)}` : ""}</span>`).join(" ")}
+          ${d.sources.length > 1 ? `<span class="chip accent">gộp ${d.sources.length} file → 1 bản</span>` : ""}</div>
+        <button class="link" data-remove="${d.id}">Bỏ</button>
+      </div>
+      <div class="fields">
+        <label>Môn <select class="subject" data-f="code">${opts(d.code)}</select></label>
+        <label>Loại <select data-f="type"><option ${d.type === "CM" ? "selected" : ""}>CM</option><option ${d.type === "TD" ? "selected" : ""}>TD</option></select></label>
+        <label>Buổi số <input type="number" min="1" max="60" data-f="num" value="${esc(d.num)}"></label>
+        <label>Ngày học <input type="date" data-f="date" value="${esc(d.date)}"></label>
+        <label>Lưu vào <select class="folder" data-f="folder">${folderOptions(d)}</select></label>
+        ${d.dateGuessed ? `<span class="chip warn" title="Tên file không có ngày — đang lấy ngày tạo file">kiểm tra lại ngày</span>` : ""}
+      </div>
+      <div class="dest" id="dest-${d.id}"><span class="muted">Đang tính tên file…</span></div>
+    </div>`).join("");
+  box.querySelectorAll("[data-f]").forEach((el) => el.addEventListener("input", onDraftEdit));
+  box.querySelectorAll("[data-remove]").forEach((el) => el.onclick = () => { drafts = drafts.filter((d) => d.id !== +el.dataset.remove); renderDrafts(); renderMemos(); });
+  refreshPreview();
+}
+
+async function ensureFolders(code) {
+  if (!code || folderCache[code]) return;
+  try { folderCache[code] = await api("/api/folders?code=" + encodeURIComponent(code)); } catch { folderCache[code] = []; }
+}
+
+function folderOptions(d) {
+  const list = folderCache[d.code] || [];
+  const opts = [`<option value="">Tự động (theo loại &amp; số buổi)</option>`];
+  list.forEach((f) => opts.push(`<option value="${esc(f.path)}" ${f.path === d.folder ? "selected" : ""}>${esc(d.code)} / ${f.rel ? esc(f.rel.split("/").join(" / ")) : "(thư mục môn)"}</option>`));
+  if (d.folder && !list.some((f) => f.path === d.folder)) opts.push(`<option value="${esc(d.folder)}" selected>${esc(d.folder)}</option>`);
+  opts.push(`<option value="__pick__">📁 Chọn thư mục khác…</option>`);
+  return opts.join("");
+}
+
+async function onDraftEdit(e) {
+  const d = drafts.find((x) => x.id === +e.target.closest(".draft").dataset.id);
+  const f = e.target.dataset.f;
+  if (f === "folder" && e.target.value === "__pick__") {
+    toast("Chọn thư mục trong cửa sổ vừa mở (có thể nằm sau trình duyệt)");
+    try {
+      const r = await api("/api/pick-folder", { method: "POST", json: { start: d.folder || d.destFolder || "" } });
+      if (!r.cancelled) d.folder = r.path;
+    } catch (err) { toast(err.message); }
+    renderDrafts();
+    return;
+  }
+  d[f] = e.target.value;
+  if (f === "date") d.dateGuessed = false;
+  if (f === "code") {
+    d.folder = "";
+    await ensureFolders(d.code);
+    renderDrafts();
+    return;
+  }
+  refreshPreview();
+}
+
+let previewTimer;
+function refreshPreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    const items = drafts.map((d) => ({ code: d.code, type: d.type, num: d.num, date: d.date, folder: d.folder }));
+    let res = [];
+    try { res = await api("/api/preview", { method: "POST", json: { items } }); } catch (e) { toast(e.message); }
+    let valid = 0;
+    drafts.forEach((d, i) => {
+      const el = document.getElementById("dest-" + d.id);
+      if (!el) return;
+      const r = res[i] || {};
+      const problems = [];
+      if (!d.code) problems.push("chọn môn");
+      if (!d.num) problems.push("nhập số buổi");
+      if (!d.date) problems.push("chọn ngày");
+      if (problems.length || r.error) {
+        el.innerHTML = `<span class="chip err">Cần ${esc(problems.join(", ") || r.error)}</span>`;
+        return;
+      }
+      valid++;
+      d.destFolder = r.folder_path;
+      el.innerHTML = `Sẽ lưu vào <span class="mono">${esc(r.folder_rel)}/</span> ${r.auto ? '<span class="chip">tự động</span>' : '<span class="chip accent">thư mục cậu chọn</span>'}<br>
+        → <b>${esc(r.md_name)}</b> và <b>${esc(r.docx_name)}</b>
+        ${r.renamed ? `<span class="chip warn">đã có file trùng tên → thêm hậu tố</span>` : ""}
+        ${r.folder_exists ? "" : `<span class="chip warn">thư mục chưa có, sẽ được tạo</span>`}`;
+    });
+    const total = drafts.reduce((a, d) => a + d.sources.reduce((b, s) => b + (s.duration || 0), 0), 0);
+    $("#start").disabled = valid !== drafts.length || !drafts.length;
+    $("#start").textContent = `▶ Bắt đầu chép lời (${drafts.length} bản)`;
+    $("#draftHint").textContent = drafts.length ? `Tổng ${mins(total)} ghi âm · ước tính ${clock(total * 0.3)} để chép xong` : "";
+  }, 200);
+}
+
+$("#start").onclick = async () => {
+  $("#start").disabled = true;
+  try {
+    await api("/api/jobs", { method: "POST", json: { items: drafts.map((d) => ({ sources: d.sources.map((s) => s.path), code: d.code, type: d.type, num: d.num, date: d.date, folder: d.folder })) } });
+    drafts = []; renderDrafts(); await refreshState(); renderMemos();
+    toast("Đã đưa vào hàng chờ — theo dõi ở bước 3");
+    $("#jobs").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (e) { toast(e.message); $("#start").disabled = false; }
+};
+
+/* ---------- step 3: jobs ---------- */
+
+const STATUS = {
+  queued: ["Đang chờ", ""], running: ["Đang chép", "accent"], done: ["Xong", "ok"],
+  error: ["Lỗi", "err"], cancelled: ["Đã huỷ", "warn"],
+};
+
+/* bản đã xong: một dòng gọn, gom vào mục gập được; nhớ trạng thái gập qua mỗi lần tự làm mới */
+const doneOpen = { jobs: false, trJobs: false };
+try { Object.assign(doneOpen, JSON.parse(localStorage.getItem("doneOpen") || "{}")); } catch (e) {}
+function doneSection(key, items, rowHtml, actAttr) {
+  if (!items.length) return "";
+  return `<details class="donebox" data-key="${key}"${doneOpen[key] ? " open" : ""}>
+    <summary><span><span class="arrow">▶</span><b>Đã xong (${items.length})</b>
+      <span class="small muted">${doneOpen[key] ? "" : " — bấm để xem"}</span></span>
+      <button class="link" ${actAttr}="clear-done">Xoá hết khỏi danh sách</button></summary>
+    <div class="rows">${items.map(rowHtml).join("")}</div></details>`;
+}
+for (const key of ["jobs", "trJobs"]) {
+  document.getElementById(key).addEventListener("toggle", (e) => {
+    if (!e.target.matches(".donebox")) return;
+    doneOpen[key] = e.target.open;
+    try { localStorage.setItem("doneOpen", JSON.stringify(doneOpen)); } catch (err) {}
+    const hint = e.target.querySelector("summary .small");
+    if (hint) hint.textContent = e.target.open ? "" : " — bấm để xem";
+  }, true);
+}
+
+function renderJobs() {
+  const box = $("#jobs");
+  const jobs = [...state.jobs].sort((a, b) => {
+    const rank = { running: 0, queued: 1 };
+    return (rank[a.status] ?? 2) - (rank[b.status] ?? 2) || (a.status === "queued" ? a.created - b.created : b.created - a.created);
+  });
+  if (!jobs.length) { box.innerHTML = `<div class="empty">Chưa có lượt chép lời nào.</div>`; return; }
+  const active = jobs.filter((j) => j.status !== "done");
+  const done = jobs.filter((j) => j.status === "done").sort((a, b) => (b.finished || 0) - (a.finished || 0));
+  const queuedOrder = jobs.filter((j) => j.status === "queued").map((j) => j.id);
+  const openLive = new Set([...box.querySelectorAll(".live")].filter((el) => el.scrollTop + el.clientHeight < el.scrollHeight - 4).map((el) => el.dataset.id));
+  const card = (j) => {
+    const [label, tone] = STATUS[j.status] || [j.status, ""];
+    const pct = Math.round((j.progress || 0) * 100);
+    const name = j.out_md_rel.split("/").pop();
+    let info = "";
+    if (j.status === "queued") info = `Vị trí ${queuedOrder.indexOf(j.id) + 1} trong hàng chờ · ${mins(j.audio_sec)} ghi âm`;
+    if (j.status === "running") info = `${esc(j.stage)} · đã xử lý ${mins(j.processed_sec || 0)}/${mins(j.audio_sec)} · còn khoảng ${clock(j.eta_sec)}`;
+    if (j.status === "done") info = `${(j.words || 0).toLocaleString("vi-VN")} từ · chép trong ${clock((j.finished - j.started))}`;
+    if (j.status === "error") info = `<span style="color:var(--err)">${esc(j.error)}</span>`;
+    if (j.status === "cancelled") info = "Đã huỷ";
+    return `
+      <div class="job ${j.status}">
+        <div class="head">
+          <div><div class="title">${esc(name)}</div>
+            <div class="small muted">${esc(subjectLabel(j.meta.code))} · ${j.sources.map((s) => esc(s.name)).join(" + ")}</div></div>
+          <div><span class="chip ${tone}">${label}</span> ${j.status === "running" || j.status === "done" ? `<b>${pct}%</b>` : ""}</div>
+        </div>
+        <div class="bar"><i style="width:${j.status === "done" ? 100 : pct}%"></i></div>
+        <div class="meta-line"><span>${info}</span></div>
+        <div class="small muted">📁 ${esc(j.out_md_rel.split("/").slice(0, -1).join(" / "))} ${j.renamed ? '<span class="chip warn">tên có hậu tố vì trùng</span>' : ""}</div>
+        ${j.preview && j.preview.length && j.status !== "done" ? `<div class="live" data-id="${j.id}">${esc(j.preview.join("\n"))}</div>` : ""}
+        <div class="actions">
+          <button data-act="view" data-id="${j.id}">${j.status === "done" ? "Xem bản chép" : "Xem phần đã chép"}</button>
+          <button data-act="reveal" data-path="${esc(j.status === "done" ? j.out_md : j.out_md)}">Mở trong Finder</button>
+          ${j.status === "running" || j.status === "queued" ? `<button data-act="cancel" data-id="${j.id}">Huỷ</button>` : ""}
+          ${j.status === "error" || j.status === "cancelled" ? `<button data-act="retry" data-id="${j.id}">Chạy lại</button>` : ""}
+          ${j.status !== "running" && j.status !== "queued" ? `<button class="link" data-act="remove" data-id="${j.id}">Xoá khỏi danh sách</button>` : ""}
+        </div>
+      </div>`;
+  };
+  const row = (j) => `
+    <div class="donerow">
+      <div><div class="n">${esc(j.out_md_rel.split("/").pop())}</div>
+        <div class="m">${esc(j.meta.code)} · ${(j.words || 0).toLocaleString("vi-VN")} từ · 📁 ${esc(j.out_md_rel.split("/").slice(1, -1).join(" / "))}</div></div>
+      <div class="b">
+        <button data-act="view" data-id="${j.id}">Xem</button>
+        <button data-act="reveal" data-path="${esc(j.out_md)}">Finder</button>
+        <button class="link" data-act="remove" data-id="${j.id}" title="Xoá khỏi danh sách (file vẫn giữ)">✕</button>
+      </div>
+    </div>`;
+  box.innerHTML = active.map(card).join("") + doneSection("jobs", done, row, "data-act");
+  box.querySelectorAll(".live").forEach((el) => { if (!openLive.has(el.dataset.id)) el.scrollTop = el.scrollHeight; });
+}
+
+$("#jobs").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const { act, id, path } = b.dataset;
+  if (act === "clear-done") {
+    e.preventDefault();
+    const done = state.jobs.filter((j) => j.status === "done");
+    if (!confirm(`Xoá ${done.length} bản đã xong khỏi danh sách? (Các file .md / .docx vẫn giữ nguyên)`)) return;
+    for (const j of done) { try { await api(`/api/jobs/${j.id}/remove`, { method: "POST", json: {} }); } catch (err) {} }
+    await refreshState(); toast(`Đã dọn ${done.length} bản khỏi danh sách`); return;
+  }
+  try {
+    if (act === "view") {
+      const job = state.jobs.find((j) => j.id === id);
+      $("#modalTitle").textContent = job.out_md_rel.split("/").pop();
+      $("#modalText").textContent = await api(`/api/jobs/${id}/transcript`);
+      $("#modal").hidden = false;
+    } else if (act === "reveal") {
+      await api("/api/reveal", { method: "POST", json: { path } });
+    } else if (act === "cancel") {
+      if (confirm("Huỷ lượt chép lời này?")) await api(`/api/jobs/${id}/cancel`, { method: "POST", json: {} });
+    } else {
+      await api(`/api/jobs/${id}/${act}`, { method: "POST", json: {} });
+    }
+    await refreshState();
+  } catch (err) { toast(err.message); }
+});
+$("#modalClose").onclick = () => ($("#modal").hidden = true);
+$("#modal").onclick = (e) => { if (e.target.id === "modal") $("#modal").hidden = true; };
+
+/* ---------- settings ---------- */
+
+async function saveGmSettings(patch, okMsg) {
+  try {
+    const s = await api("/api/settings", { method: "POST", json: patch });
+    state.settings = s;
+    applyEngineUi();
+    if (okMsg) toast(okMsg);
+  } catch (e) { toast(e.message); }
+}
+function applyEngineUi() {
+  const s = state.settings || {};
+  const eng = s.engine || "whisper";
+  const g = s.gemini || {};
+  $("#engineSelect").value = eng;
+  $("#geminiBox").hidden = eng !== "gemini";
+  $("#engineHint").textContent = eng === "gemini"
+    ? "Chạy qua Google API (cần mạng, giữ từ khoá chuyên ngành chuẩn hơn)"
+    : "Chạy offline hoàn toàn trên Mac";
+  $("#gmKey").placeholder = g.has_key ? `đang lưu ${g.key_count || 1} key (…${esc(g.key_tail)}) — dán thêm key để bổ sung` : "dán API key vào đây";
+  if (document.activeElement !== $("#gmChunkMin")) $("#gmChunkMin").value = g.chunk_minutes ?? 10;
+  $("#gmMode").value = g.mode || "verbatim";
+  $("#gmGlossary").checked = g.use_glossary !== false;
+}
+$("#engineSelect").onchange = (e) => saveGmSettings({ engine: e.target.value }, e.target.value === "gemini" ? "Đã chuyển sang Gemini Transcribe 1" : "Đã chuyển sang Local Whisper");
+$("#gmSaveKey").onclick = async () => {
+  const raw = $("#gmKey").value.trim();
+  const btn = $("#gmSaveKey");
+  btn.disabled = true; btn.textContent = "Đang kiểm tra…";
+  try {
+    if (raw) await saveGmSettings({ gemini_api_key: raw });
+    const res = await api("/api/gemini/test", { method: "POST", json: raw ? { api_key: raw } : {} });
+    $("#gmKey").value = "";
+    toast("Key OK: " + (res.display_name || res.name));
+  } catch (e) {
+    toast("Key lỗi: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Lưu & Kiểm tra key";
+    refreshState();
+  }
+};
+$("#gmChunkMin").onchange = () => {
+  const v = Math.max(0, Math.min(480, Math.round(+$("#gmChunkMin").value || 0)));
+  $("#gmChunkMin").value = v;
+  saveGmSettings({ gemini_chunk_minutes: v }, v ? `Đã đặt cắt khúc tối đa ${v} phút` : "Đã tắt cắt khúc (gửi nguyên file)");
+};
+$("#gmMode").onchange = (e) => saveGmSettings({ gemini_mode: e.target.value }, "Đã lưu chế độ chép lời Gemini");
+$("#gmGlossary").onchange = (e) => saveGmSettings({ gemini_use_glossary: e.target.checked }, e.target.checked ? "Đã bật kết hợp từ điển ngữ cảnh" : "Chỉ dùng file vocab/");
+
+$("#autoToggle").onchange = async (e) => {
+  await api("/api/settings", { method: "POST", json: { auto_queue_new_memos: e.target.checked } });
+  toast(e.target.checked ? "Đã bật tự động chép file mới" : "Đã tắt tự động");
+};
+$("#vocabSubject").onchange = async (e) => { $("#vocabText").value = (await api("/api/vocab/" + e.target.value)).text; };
+$("#vocabSave").onclick = async () => {
+  await api("/api/vocab/" + $("#vocabSubject").value, { method: "POST", json: { text: $("#vocabText").value } });
+  toast("Đã lưu từ khoá cho " + $("#vocabSubject").value);
+};
+
+/* ---------- bước 4: dịch sang tiếng Việt ---------- */
+
+let tr = { settings: {}, jobs: [] };
+let trUrlDirty = false;              // người dùng đang sửa URL, chưa lưu
+let trFiles = [];
+const trPicked = new Set();          // tick chọn phải sống sót qua mỗi lần làm mới danh sách
+
+function trWords(n) { return n >= 1000 ? `${(n / 1000).toFixed(1)}k từ` : `${n} từ`; }
+
+async function loadTrState() {
+  try { tr = await api("/api/translate/state"); } catch (e) { return; }
+  const s = tr.settings;
+  // đã gõ URL mới mà chưa bấm Nạp: giữ nguyên chữ người dùng gõ, không điền đè giá trị cũ
+  if (!trUrlDirty && document.activeElement !== $("#trUrl")) $("#trUrl").value = s.base_url || "";
+  $("#trKey").placeholder = s.has_key ? `đã lưu trên máy (…${esc(s.key_tail)}) — để trống là giữ nguyên` : "dán khoá vào đây";
+  const models = s.models_seen || [];
+  if (models.length) {
+    $("#trModel").innerHTML = models.map((m) => `<option value="${esc(m)}"${m === s.model ? " selected" : ""}>${esc(m)}</option>`).join("");
+  }
+  $("#trBi").checked = !!s.bilingual;
+  if (s.chunk_words) {
+    const sel = $("#trChunk");
+    if (![...sel.options].some((o) => +o.value === s.chunk_words)) {
+      sel.insertAdjacentHTML("beforeend", `<option value="${s.chunk_words}">~${s.chunk_words} từ</option>`);
+    }
+    sel.value = String(s.chunk_words);
+  }
+  if (document.activeElement !== $("#trParallel")) $("#trParallel").value = String(s.parallel || 3);
+  if (document.activeElement !== $("#trRpm")) $("#trRpm").value = String(s.rpm ?? 0);
+  $("#trCfgInfo").textContent = !s.model ? "chưa nạp model"
+    : `kiểu API: ${s.flavor || "tự dò"} · ${models.length} model` +
+      (s.rpm && s.rpm_now && s.rpm_now < s.rpm ? ` · đang tự hãm còn ${s.rpm_now}/${s.rpm} lượt/phút vì API báo quá tải` : "");
+  renderTrJobs();
+}
+
+async function loadTrFiles() {
+  try { trFiles = await api("/api/translate/files"); } catch (e) { trFiles = []; }
+  renderTrFiles();
+}
+
+function renderTrFiles() {
+  const box = $("#trFiles");
+  if (!trFiles.length) { box.innerHTML = `<div class="empty" style="padding:12px">Chưa có bản chép lời nào trong M1 Doc.</div>`; }
+  else {
+    box.innerHTML = trFiles.map((f) => `
+      <label class="memo">
+        <input type="checkbox" data-src="${esc(f.path)}"${trPicked.has(f.path) ? " checked" : ""}>
+        <span>
+          <span class="name">${esc(f.name)}</span><br>
+          <span class="small muted">${esc(f.rel)}</span>
+        </span>
+        <span class="small" style="text-align:right">
+          ${f.code ? `<span class="chip accent">${esc(f.code)}</span>` : ""}
+          <span class="chip">${trWords(f.words)}</span>
+          ${f.minutes ? `<span class="chip">${f.minutes} đoạn</span>` : ""}
+          ${f.translated.length ? `<span class="chip ok">đã dịch</span>` : ""}
+        </span>
+      </label>`).join("");
+  }
+  updateTrHint();
+}
+
+function updateTrHint() {
+  const picked = trFiles.filter((f) => trPicked.has(f.path));
+  const words = picked.reduce((a, f) => a + f.words, 0);
+  $("#trStart").disabled = !picked.length || !tr.settings.model;
+  $("#trStart").textContent = picked.length ? `▶ Bắt đầu dịch (${picked.length} bản)` : "▶ Bắt đầu dịch";
+  const per = +$("#trChunk").value || 1100;
+  const calls = Math.ceil(words / per);
+  const par = +($("#trParallel").value || 1);
+  const rpm = +($("#trRpm").value || 0);
+  const byThreads = (calls / par) * 40;                       // mỗi lượt gọi tầm 40 giây
+  const byRate = rpm ? (calls / rpm) * 60 : 0;                // trần lượt/phút
+  const est = Math.max(byThreads, byRate);
+  $("#trHint").textContent = !picked.length ? "Tick chọn bản muốn dịch."
+    : !tr.settings.model ? "Chưa nạp model — điền URL + khoá API rồi bấm Nạp danh sách model."
+    : `${trWords(words)} · ~${calls} lượt gọi API · ${par} luồng${rpm ? `, trần ${rpm}/phút` : ""}` +
+      ` · ước tính ${clock(est)}${rpm && byRate > byThreads ? " (bị trần lượt/phút chặn)" : ""}`;
+}
+
+$("#trFiles").addEventListener("change", (e) => {
+  const cb = e.target.closest("input[type=checkbox][data-src]");
+  if (!cb) return;
+  cb.checked ? trPicked.add(cb.dataset.src) : trPicked.delete(cb.dataset.src);
+  updateTrHint();
+});
+$("#trSelectNew").onclick = () => {
+  trFiles.filter((f) => !f.translated.length).forEach((f) => trPicked.add(f.path));
+  renderTrFiles();
+};
+$("#trReload").onclick = () => loadTrFiles();
+$("#trChunk").onchange = async () => {
+  await api("/api/translate/settings", { method: "POST", json: { chunk_words: +$("#trChunk").value } });
+  updateTrHint();
+};
+$("#trParallel").onchange = async () => {
+  const v = Math.max(1, Math.min(16, Math.round(+$("#trParallel").value || 1)));
+  $("#trParallel").value = v;
+  const r = await api("/api/translate/settings", { method: "POST", json: { parallel: v } });
+  tr.settings.parallel = r.parallel;
+  toast(`Đã đặt ${r.parallel} luồng — áp dụng từ file dịch tiếp theo`);
+  updateTrHint();
+};
+$("#trRpm").onchange = async () => {
+  const v = Math.max(0, Math.min(600, Math.round(+$("#trRpm").value || 0)));
+  $("#trRpm").value = v;
+  const r = await api("/api/translate/settings", { method: "POST", json: { rpm: v } });
+  tr.settings.rpm = r.rpm;
+  toast(r.rpm ? `Trần ${r.rpm} lượt/phút — có hiệu lực ngay` : "Bỏ giới hạn lượt/phút");
+  updateTrHint();
+};
+$("#trBi").onchange = async () => {
+  await api("/api/translate/settings", { method: "POST", json: { bilingual: $("#trBi").checked } });
+};
+$("#trModel").onchange = async () => {
+  await api("/api/translate/settings", { method: "POST", json: { model: $("#trModel").value } });
+  tr.settings.model = $("#trModel").value;
+  updateTrHint();
+};
+
+function markTrUnsaved() {
+  const changed = trUrlDirty || $("#trKey").value !== "";
+  $("#trLoad").classList.toggle("primary", changed);
+  $("#trLoad").textContent = changed ? "Lưu & nạp danh sách model" : "Nạp danh sách model";
+}
+$("#trUrl").addEventListener("input", () => {
+  trUrlDirty = $("#trUrl").value.trim() !== (tr.settings.base_url || "");
+  markTrUnsaved();
+});
+$("#trKey").addEventListener("input", markTrUnsaved);
+
+$("#trLoad").onclick = async () => {
+  const btn = $("#trLoad"); btn.disabled = true; btn.textContent = "Đang nạp…";
+  try {
+    const r = await api("/api/translate/models", { method: "POST", json: { base_url: $("#trUrl").value, api_key: $("#trKey").value } });
+    $("#trKey").value = "";
+    trUrlDirty = false;
+    await loadTrState();
+    toast(`Nạp được ${r.models.length} model (API kiểu ${r.flavor}) — đang chọn ${r.model}`);
+  } catch (err) { toast("Không nạp được: " + err.message); }
+  btn.disabled = false;
+  markTrUnsaved();
+  updateTrHint();
+};
+
+$("#trTest").onclick = async () => {
+  const btn = $("#trTest"); btn.disabled = true; btn.textContent = "Đang thử…";
+  try {
+    const r = await api("/api/translate/test", { method: "POST", json: { model: $("#trModel").value } });
+    $("#modalTitle").textContent = `Thử dịch bằng ${r.model} — ${r.seconds} giây`;
+    $("#modalText").textContent = r.text + `\n\n(token vào: ${r.tokens_in} · token ra: ${r.tokens_out})`;
+    $("#modal").hidden = false;
+  } catch (err) { toast("Lỗi: " + err.message); }
+  btn.disabled = false; btn.textContent = "Dịch thử 1 đoạn";
+};
+
+$("#trStart").onclick = async () => {
+  const files = trFiles.filter((f) => trPicked.has(f.path)).map((f) => f.path);
+  const again = trFiles.filter((f) => trPicked.has(f.path) && f.translated.length);
+  if (again.length && !confirm(`${again.length} bản đã có bản dịch rồi. Dịch lại thành bản mới (_v2)?`)) return;
+  try {
+    await api("/api/translate/jobs", { method: "POST", json: { files } });
+    trPicked.clear();
+    renderTrFiles();
+    await loadTrState();
+    toast(`Đã đưa ${files.length} bản vào hàng chờ dịch`);
+  } catch (err) { toast(err.message); }
+};
+
+function renderTrJobs() {
+  const box = $("#trJobs");
+  if (!tr.jobs.length) { box.innerHTML = ""; return; }
+  const active = tr.jobs.filter((j) => j.status !== "done");
+  const done = tr.jobs.filter((j) => j.status === "done").sort((a, b) => (b.finished || 0) - (a.finished || 0));
+  const card = (j) => {
+    const pct = Math.round((j.progress || 0) * 100);
+    const tok = (j.tokens_in || 0) + (j.tokens_out || 0);
+    const line = j.status === "done"
+      ? `${trWords(j.words || 0)} · ${(tok / 1000).toFixed(1)}k token`
+      : j.status === "error" ? esc(j.error || "lỗi")
+      : `${esc(j.stage || "")}${j.eta_sec ? ` · còn khoảng ${clock(j.eta_sec)}` : ""}${
+          j.chunks_total ? ` · phần ${j.chunks_done || 0}/${j.chunks_total}` : ""}`;
+    return `
+    <div class="job ${esc(j.status)}">
+      <div class="head">
+        <span class="title">${esc((j.out_md_rel || "").split("/").pop())}</span>
+        <span><span class="chip ${j.status === "done" ? "ok" : j.status === "error" ? "err" : "accent"}">${
+          j.status === "done" ? "Xong" : j.status === "error" ? "Lỗi" : j.status === "queued" ? "Đang chờ" :
+          j.status === "cancelled" ? "Đã huỷ" : "Đang dịch"}</span> <b>${pct}%</b></span>
+      </div>
+      <div class="small muted">từ ${esc(j.src_rel || "")} · ${esc(j.model || "")}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="small">${line}</div>
+      ${j.retry_note && j.status === "running" ? `<div class="small" style="color:var(--warn)">⟳ ${esc(j.retry_note)}</div>` : ""}
+      ${j.reused ? `<div class="small muted">${j.reused} phần lấy lại từ lần dịch trước, không tốn lượt gọi</div>` : ""}
+      ${j.notes && j.notes.length ? `<div class="small" style="color:var(--warn)">${esc(j.notes.slice(-3).join(" · "))}</div>` : ""}
+      ${j.preview && j.preview.length && j.status !== "done" ? `<div class="live">${esc(j.preview.join("\n"))}</div>` : ""}
+      <div class="row-end">
+        <span></span>
+        <span>
+          <button data-tract="view" data-id="${j.id}">${j.status === "done" ? "Xem bản dịch" : "Xem phần đã dịch"}</button>
+          <button data-tract="reveal" data-path="${esc(j.out_md)}">Mở trong Finder</button>
+          ${j.status === "running" || j.status === "queued" ? `<button data-tract="cancel" data-id="${j.id}">Huỷ</button>` : ""}
+          ${j.status === "error" || j.status === "cancelled" ? `<button data-tract="retry" data-id="${j.id}">${j.progress > 0 ? "Dịch tiếp từ chỗ dừng" : "Dịch lại"}</button>` : ""}
+          ${j.status !== "running" && j.status !== "queued" ? `<button class="link" data-tract="remove" data-id="${j.id}">Xoá khỏi danh sách</button>` : ""}
+        </span>
+      </div>
+    </div>`;
+  };
+  const row = (j) => `
+    <div class="donerow">
+      <div><div class="n">${esc((j.out_md_rel || "").split("/").pop())}</div>
+        <div class="m">${trWords(j.words || 0)} · ${esc(j.model || "")} · 📁 ${esc((j.out_md_rel || "").split("/").slice(1, -1).join(" / "))}</div></div>
+      <div class="b">
+        <button data-tract="view" data-id="${j.id}">Xem</button>
+        <button data-tract="reveal" data-path="${esc(j.out_md)}">Finder</button>
+        <button class="link" data-tract="remove" data-id="${j.id}" title="Xoá khỏi danh sách (file vẫn giữ)">✕</button>
+      </div>
+    </div>`;
+  box.innerHTML = active.map(card).join("") + doneSection("trJobs", done, row, "data-tract");
+}
+
+$("#trJobs").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-tract]");
+  if (!btn) return;
+  const { tract: act, id, path } = btn.dataset;
+  if (act === "clear-done") {
+    e.preventDefault();
+    const done = tr.jobs.filter((j) => j.status === "done");
+    if (!confirm(`Xoá ${done.length} bản dịch đã xong khỏi danh sách? (Các file _VI vẫn giữ nguyên)`)) return;
+    for (const j of done) { try { await api(`/api/translate/jobs/${j.id}/remove`, { method: "POST", json: {} }); } catch (err) {} }
+    await loadTrState(); await loadTrFiles(); toast(`Đã dọn ${done.length} bản dịch khỏi danh sách`); return;
+  }
+  try {
+    if (act === "view") {
+      $("#modalTitle").textContent = "Bản dịch tiếng Việt";
+      $("#modalText").textContent = await api(`/api/translate/jobs/${id}/text`);
+      $("#modal").hidden = false;
+    } else if (act === "reveal") {
+      await api("/api/reveal", { method: "POST", json: { path } });
+    } else if (act === "cancel") {
+      if (confirm("Huỷ lượt dịch này?")) await api(`/api/translate/jobs/${id}/cancel`, { method: "POST", json: {} });
+    } else {
+      await api(`/api/translate/jobs/${id}/${act}`, { method: "POST", json: {} });
+    }
+    await loadTrState();
+    if (act === "remove" || act === "retry") await loadTrFiles();
+  } catch (err) { toast(err.message); }
+});
+
+/* ---------- backfill 96h Gemini ---------- */
+
+let bf = { running: false, stopping: false, items: [] };
+async function loadBfState() {
+  try { bf = await api("/api/backfill/state"); } catch (e) { return; }
+  $("#bfTotalHours").textContent = String(bf.total_hours ?? 96.8).replace(".", ",");
+  const pct = bf.total_hours ? Math.min(100, Math.round((bf.done_hours / bf.total_hours) * 100)) : 0;
+  $("#bfBar").style.width = `${pct}%`;
+  $("#bfProgressText").textContent = `Đã xong ${bf.done_jobs}/${bf.total_jobs} buổi · ${bf.done_hours}/${bf.total_hours} giờ (${pct}%)`;
+
+  const st = $("#bfStatus");
+  if (bf.stopping) { st.textContent = "Đang dừng…"; st.className = "chip warn"; }
+  else if (bf.running) { st.textContent = "Đang chạy"; st.className = "chip"; }
+  else { st.textContent = "Sẵn sàng"; st.className = "chip ok"; }
+
+  const keyStatusLabel = { active: ["đang dùng", "accent"], ok: ["OK", "ok"], standby: ["dự phòng", ""], error: ["lỗi", "err"] };
+  const keys = bf.keys || [];
+  $("#bfKeyList").innerHTML = keys.length
+    ? keys.map((k) => {
+        const [lbl, tone] = keyStatusLabel[k.status] || [k.status || "dự phòng", ""];
+        return `<div class="keyitem">
+          <div class="kleft">
+            <span class="mono">#${k.index + 1} · ${esc(k.mask)}</span>
+            <span class="chip ${tone}">${lbl}</span>
+            ${k.error ? `<span class="kerr" title="${esc(k.error)}">${esc(k.error)}</span>` : ""}
+          </div>
+          <button class="link" data-bf-del-key="${k.index}" ${bf.running ? "disabled title=\"Đang chạy, không thể xoá\"" : "title=\"Xoá key này\""}>✕</button>
+        </div>`;
+      }).join("")
+    : `<div class="small muted">Chưa có API key nào. Dán key vào ô trên rồi bấm <b>+ Thêm key</b>.</div>`;
+  if (document.activeElement !== $("#bfLimit")) $("#bfLimit").value = bf.limit_hours ?? 30;
+  if (document.activeElement !== $("#bfChunk")) $("#bfChunk").value = bf.chunk_minutes ?? 10;
+  if (document.activeElement !== $("#bfParallel")) $("#bfParallel").value = bf.parallel ?? 3;
+
+  $("#bfStart").disabled = bf.running;
+  $("#bfStop").disabled = !bf.running || bf.stopping;
+
+  const cur = bf.current;
+  const sessParts = [];
+  if (cur) sessParts.push(`<b>${esc(cur.name)}</b>: ${esc(cur.stage)}`);
+  if (bf.session_hours > 0 || bf.session_requests > 0) sessParts.push(`Đợt này: ${bf.session_hours} giờ · ${bf.session_requests} requests`);
+  $("#bfSession").innerHTML = sessParts.join(" · ");
+
+  $("#bfErr").hidden = !bf.error;
+  $("#bfErr").textContent = bf.error ? ("Lỗi: " + bf.error) : "";
+
+  const logLines = bf.log || [];
+  $("#bfLog").hidden = logLines.length === 0;
+  if (logLines.length) {
+    $("#bfLog").textContent = logLines.join("\n");
+    $("#bfLog").scrollTop = $("#bfLog").scrollHeight;
+  }
+
+  $("#bfCountAll").textContent = bf.total_jobs ?? 0;
+  $("#bfCountDone").textContent = `${bf.done_jobs ?? 0} xong · ${(bf.total_jobs ?? 0) - (bf.done_jobs ?? 0)} chờ`;
+  $("#bfList").innerHTML = (bf.items || []).map((it) => `
+    <div class="donerow">
+      <div>
+        <div class="n">${esc(it.name)}</div>
+        <div class="m">${esc(it.code)} · ${it.audio_min} phút · ${esc(it.gemini_md_rel)}</div>
+      </div>
+      <div class="b">
+        <span class="chip ${it.done ? "ok" : ""}" style="font-size:11px">${it.done ? "Xong" : "Chờ"}</span>
+        ${it.done ? `<button data-bf-reveal="${esc(it.gemini_md)}">Mở thư mục</button>` : ""}
+      </div>
+    </div>`).join("");
+}
+$("#bfLimit").onchange = async () => {
+  const v = Math.max(0, Math.min(200, +$("#bfLimit").value || 0));
+  $("#bfLimit").value = v;
+  try { await api("/api/backfill/settings", { method: "POST", json: { limit_hours: v } }); toast(v ? `Đã đặt chạy tối đa ${v} giờ/đợt` : "Đã đặt chạy hết toàn bộ thư viện"); }
+  catch (e) { toast(e.message); }
+};
+$("#bfChunk").onchange = async () => {
+  const v = Math.max(0, Math.min(480, Math.round(+$("#bfChunk").value || 0)));
+  $("#bfChunk").value = v;
+  try { await api("/api/backfill/settings", { method: "POST", json: { chunk_minutes: v } }); toast(`Đã đặt độ dài khúc ${v} phút`); }
+  catch (e) { toast(e.message); }
+};
+$("#bfParallel").onchange = async () => {
+  const v = Math.max(1, Math.min(6, Math.round(+$("#bfParallel").value || 3)));
+  $("#bfParallel").value = v;
+  try { await api("/api/backfill/settings", { method: "POST", json: { parallel: v } }); toast(`Đã đặt chạy ${v} luồng song song`); }
+  catch (e) { toast(e.message); }
+};
+$("#bfAddKeys").onclick = async () => {
+  const raw = $("#bfKeyInput").value.trim();
+  if (!raw) return toast("Chưa dán key nào để thêm");
+  try {
+    const st = await api("/api/backfill/settings", { method: "POST", json: { add_keys: raw } });
+    $("#bfKeyInput").value = "";
+    toast(`Đang lưu ${st.key_count || 0} API key`);
+    await loadBfState();
+  } catch (e) { toast(e.message); }
+};
+$("#bfTestKeys").onclick = async () => {
+  const btn = $("#bfTestKeys");
+  const raw = $("#bfKeyInput").value.trim();
+  btn.disabled = true; btn.textContent = "Đang kiểm tra…";
+  try {
+    const res = await api("/api/backfill/test-keys", { method: "POST", json: raw ? { add_keys: raw } : {} });
+    if (raw) $("#bfKeyInput").value = "";
+    toast(`${res.ok_count}/${res.total} key hoạt động`);
+    await loadBfState();
+  } catch (e) { toast("Lỗi kiểm tra: " + e.message); }
+  finally { btn.disabled = false; btn.textContent = "Kiểm tra tất cả"; }
+};
+$("#bfKeyList").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-bf-del-key]");
+  if (!btn) return;
+  const idx = +btn.dataset.bfDelKey;
+  try {
+    await api("/api/backfill/settings", { method: "POST", json: { remove_key_index: idx } });
+    toast(`Đã xoá key #${idx + 1}`);
+    await loadBfState();
+  } catch (err) { toast(err.message); }
+});
+$("#bfStart").onclick = async () => {
+  try {
+    const body = {
+      limit_hours: +$("#bfLimit").value || 0,
+      chunk_minutes: Math.round(+$("#bfChunk").value || 0),
+      parallel: Math.max(1, Math.min(6, Math.round(+$("#bfParallel").value || 3))),
+      clear_key_errors: true,
+    };
+    const k = $("#bfKeyInput").value.trim();
+    if (k) body.add_keys = k;
+    await api("/api/backfill/start", { method: "POST", json: body });
+    if (k) $("#bfKeyInput").value = "";
+    toast("Đã bắt đầu chép lại bằng Gemini");
+    await loadBfState();
+  } catch (e) { toast(e.message); }
+};
+$("#bfStop").onclick = async () => {
+  try { await api("/api/backfill/stop", { method: "POST", json: {} }); toast("Đang dừng an toàn…"); await loadBfState(); }
+  catch (e) { toast(e.message); }
+};
+$("#bfList").addEventListener("click", async (e) => {
+  const p = e.target.dataset?.bfReveal;
+  if (p) await api("/api/reveal", { method: "POST", json: { path: p } });
+});
+
+/* ---------- polling ---------- */
+
+let firstLoad = true;
+async function refreshState() {
+  try {
+    state = await api("/api/state");
+  } catch (e) { return; }
+  $("#modelWarn").textContent = (state.settings.engine === "gemini") ? "Chưa nhập API key Gemini" : "Không tìm thấy model Whisper";
+  $("#modelWarn").hidden = state.model_ok;
+  $("#autoToggle").checked = !!state.settings.auto_queue_new_memos;
+  applyEngineUi();
+  $("#paths").innerHTML = `Thư mục lưu: <span class="mono">${esc(state.paths.docs_root)}</span><br>Voice Memos: <span class="mono">${esc(state.paths.voice_memos)}</span><br>Model: <span class="mono">${esc(state.paths.model)}</span>`;
+  if (firstLoad) {
+    $("#vocabSubject").innerHTML = state.subjects.map((s) => `<option value="${esc(s.code)}">${esc(s.code)} – ${esc(s.name)}</option>`).join("");
+    const first = state.subjects.find((s) => s.code === "MIF04") || state.subjects[0];
+    if (first) { $("#vocabSubject").value = first.code; $("#vocabText").value = (await api("/api/vocab/" + first.code)).text; }
+    firstLoad = false;
+  }
+  renderJobs();
+}
+
+let trWasBusy = false;
+async function loop() {
+  await refreshState();
+  await loadTrState();
+  await loadBfState();
+  const busyJobs = state.jobs.some((j) => j.status === "running" || j.status === "queued");
+  const busyTr = tr.jobs.some((j) => j.status === "running" || j.status === "queued");
+  if (trWasBusy && !busyTr) await loadTrFiles();     // vừa dịch xong: cập nhật nhãn "đã dịch"
+  trWasBusy = busyTr;
+  setTimeout(loop, (busyJobs || busyTr || bf.running) ? 1500 : 5000);
+}
+function renderThemeBtn() {
+  const t = document.documentElement.dataset.theme || "black";
+  $("#themeToggle").textContent = t === "black" ? "☀️ Sáng" : "🌙 Đen";
+}
+renderThemeBtn();
+$("#themeToggle").onclick = () => {
+  const next = (document.documentElement.dataset.theme === "black") ? "light" : "black";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("st_theme", next);
+  renderThemeBtn();
+};
+
+loop();
+loadMemos();
+loadTrFiles();
+setInterval(loadMemos, 30000);
+</script>
+</body>
+</html>
