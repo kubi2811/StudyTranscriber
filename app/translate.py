@@ -21,6 +21,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
+import gemini_transcribe
+
 CTX = {}                 # do init() điền: app, cfg, save_config, to_docx, rel_to_docs
 JOBS = {}
 LOCK = threading.RLock()
@@ -33,12 +35,13 @@ CODE_RE = re.compile(r"\bMIF\d{2}\b")
 DEFAULTS = {
     "base_url": "https://generativelanguage.googleapis.com/v1beta",
     "api_key": "",
+    "use_gemini_keys": True, # dùng chung dàn key Gemini ở trên khi chạy API Google
     "model": "",
     "flavor": "",            # "google" | "openai" | "" = tự dò
     "chunk_words": 1100,     # ~7-8 phút bài giảng mỗi lần gọi
     "bilingual": True,       # kèm câu tiếng Pháp để đối chiếu
-    "parallel": 3,           # số lượt gọi API chạy cùng lúc
-    "rpm": 5,                # trần số lượt gọi mỗi phút (0 = không giới hạn)
+    "parallel": 8,           # số lượt gọi API chạy cùng lúc
+    "rpm": 5,                # trần số lượt gọi mỗi phút trên 1 key (0 = không giới hạn)
     "retry_seconds": 5,      # API bận / mất mạng: chờ bấy nhiêu giây rồi gọi lại, không bỏ cuộc
     "models_seen": [],
 }
@@ -189,6 +192,152 @@ class RateLimiter:
 
 LIMITER = RateLimiter()
 
+
+class TranslateKeyPool:
+    """Thread-safe pool xoay vòng nhiều API key dịch với RateLimiter riêng cho từng key."""
+
+    def __init__(self):
+        self.keys = []
+        self._limiters = {}
+        self._states = {}
+        self._rr = 0
+        self._lock = threading.RLock()
+
+    def sync_keys(self, keys):
+        cleaned = gemini_transcribe.parse_api_keys(keys)
+        with self._lock:
+            self.keys = cleaned
+            key_set = set(cleaned)
+            for k in list(self._states.keys()):
+                if k not in key_set:
+                    self._states.pop(k, None)
+                    self._limiters.pop(k, None)
+            for k in cleaned:
+                if k not in self._states:
+                    self._states[k] = {"status": "standby", "error": "", "done": 0, "cooldown_until": 0.0}
+                    self._limiters[k] = RateLimiter()
+            if self.keys and self._rr >= len(self.keys):
+                self._rr = 0
+
+    def reset_errors(self):
+        with self._lock:
+            for k in self.keys:
+                st = self._states[k]
+                if st["status"] == "error":
+                    st["status"] = "standby"
+                    st["error"] = ""
+                    st["cooldown_until"] = 0.0
+
+    def healthy_count(self):
+        with self._lock:
+            return sum(1 for k in self.keys if self._states[k]["status"] != "error")
+
+    def acquire_key(self, rpm_per_key, stop=None):
+        while True:
+            if stop and stop():
+                raise Cancelled()
+            wait_s = None
+            with self._lock:
+                healthy = [(i, k) for i, k in enumerate(self.keys) if self._states[k]["status"] != "error"]
+                if not healthy:
+                    raise ApiError(f"Tất cả {len(self.keys)} API key đều lỗi / hết hạn mức.", "fatal")
+                now = time.time()
+                rotated = [item for item in healthy if item[0] >= self._rr] + [item for item in healthy if item[0] < self._rr]
+                ready = []
+                min_wait = None
+                for idx, k in rotated:
+                    lim = self._limiters[k]
+                    st = self._states[k]
+                    eff_rpm = lim.effective(rpm_per_key)
+                    while lim.times and now - lim.times[0] >= lim.WINDOW:
+                        lim.times.popleft()
+                    pause_wait = lim.pause_until - now
+                    rpm_wait = (lim.WINDOW - (now - lim.times[0])) if (eff_rpm and len(lim.times) >= eff_rpm) else 0.0
+                    w = max(pause_wait, rpm_wait, 0.0)
+                    if w <= 0.0:
+                        if st["status"] == "cooldown" and now >= st.get("cooldown_until", 0.0):
+                            st["status"] = "standby"
+                        ready.append((len(lim.times), idx, k))
+                    else:
+                        if min_wait is None or w < min_wait:
+                            min_wait = w
+                if ready:
+                    _, best_idx, best_key = min(ready, key=lambda x: x[0])
+                    self._limiters[best_key].times.append(now)
+                    self._rr = (best_idx + 1) % len(self.keys)
+                    self._states[best_key]["status"] = "active"
+                    return best_idx, best_key
+                wait_s = min_wait if min_wait is not None else 0.25
+            time.sleep(min(max(wait_s, 0.05), 0.5))
+
+    def on_success(self, key):
+        with self._lock:
+            st = self._states.get(key)
+            if not st:
+                return
+            st["done"] = st.get("done", 0) + 1
+            if st["status"] != "error":
+                st["status"] = "active"
+                st["error"] = ""
+                st["cooldown_until"] = 0.0
+            lim = self._limiters.get(key)
+            if lim:
+                lim.on_success()
+
+    def on_cooldown(self, key, seconds):
+        with self._lock:
+            lim = self._limiters.get(key)
+            if lim:
+                lim.cooldown(seconds)
+                lim.on_429()
+            st = self._states.get(key)
+            if st and st["status"] != "error":
+                st["status"] = "cooldown"
+                st["cooldown_until"] = time.time() + seconds
+
+    def on_fatal_key(self, key, reason):
+        with self._lock:
+            st = self._states.get(key)
+            if st is not None:
+                st["status"] = "error"
+                st["error"] = str(reason)[:240]
+            return any(self._states[k]["status"] != "error" for k in self.keys)
+
+    def current_rpm(self):
+        with self._lock:
+            vals = [self._limiters[k].cur for k in self.keys if self._states[k]["status"] != "error" and self._limiters[k].cur]
+            return sum(vals) if vals else None
+
+    def snapshot(self):
+        now = time.time()
+        with self._lock:
+            out = []
+            for i, k in enumerate(self.keys):
+                st = self._states[k]
+                status = st["status"]
+                if status == "cooldown" and now >= st.get("cooldown_until", 0.0):
+                    status = "active"
+                out.append({
+                    "index": i,
+                    "mask": gemini_transcribe.mask_api_key(k),
+                    "tail": k[-4:],
+                    "status": status,
+                    "done": st.get("done", 0),
+                    "error": st.get("error", ""),
+                })
+            return out
+
+
+KEY_POOL = TranslateKeyPool()
+
+
+def get_keys():
+    s = settings()
+    flavor = s.get("flavor") or guess_flavor(s.get("base_url")) or "google"
+    if s.get("use_gemini_keys", True) and flavor == "google":
+        return gemini_transcribe.get_api_keys((CTX.get("cfg") or {}).get("gemini"))
+    return gemini_transcribe.parse_api_keys(s.get("api_key"))
+
 # câu báo 429 thường ghi luôn hạn mức: "速率限制: 5 次/分钟", "5 requests per minute", "rpm: 5"…
 LIMIT_PATTERNS = [re.compile(r"(\d+)\s*次\s*/\s*分钟"),
                   re.compile(r"(\d+)\s*(?:requests?|reqs?|calls?|lượt)\s*(?:per|/|mỗi)\s*(?:min|phút)", re.I),
@@ -218,10 +367,24 @@ def _request(url, payload=None, headers=None, timeout=300):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except (UnicodeEncodeError, ValueError) as exc:
+        raise ApiError("API key chứa ký tự không hợp lệ", "key_fatal", 400) from None
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")[:400]
-        raise ApiError(f"HTTP {exc.code} – {body}", "fatal" if exc.code in FATAL_CODES else "retry",
-                       exc.code) from None
+        daily_429 = exc.code == 429 and bool(
+            re.search(r"per day|daily|retry in \d+h|limit:\s*0|quota.*exhausted", body, re.IGNORECASE)
+        )
+        auth_err = exc.code in (401, 403)
+        bad_key_400 = exc.code == 400 and bool(
+            re.search(r"api[_\s-]*key|invalid.*key|not valid|unauthenticated|permission|billing|suspended|expired", body, re.IGNORECASE)
+        )
+        if daily_429 or auth_err or bad_key_400:
+            kind = "key_fatal"
+        elif exc.code in FATAL_CODES:
+            kind = "fatal"
+        else:
+            kind = "retry"
+        raise ApiError(f"HTTP {exc.code} – {body}", kind, exc.code) from None
     except urllib.error.URLError as exc:
         raise ApiError(f"Không gọi được API: {exc.reason}") from None
     except (TimeoutError, ConnectionError, OSError, http.client.HTTPException) as exc:
@@ -269,19 +432,18 @@ def list_models(base, key, flavor=""):
 
 
 def generate(system, user, timeout=300, stop=None, on_retry=None, max_attempts=None):
-    """Gọi model, trả về (text, tokens_in, tokens_out).
-    Lỗi tạm (429, 5xx, timeout, mất mạng): chờ retry_seconds rồi gọi lại, không giới hạn số lần —
-    chỉ dừng khi người dùng bấm Huỷ. Lỗi sai khoá/model thì báo ngay."""
+    """Gọi model với xoay vòng nhiều API key, trả về (text, tokens_in, tokens_out)."""
     s = settings()
-    base, key, model = clean_base(s["base_url"]), s["api_key"], s["model"]
+    KEY_POOL.sync_keys(get_keys())
+    base, model = clean_base(s["base_url"]), s["model"]
     flavor = s.get("flavor") or guess_flavor(base) or "google"
-    if not base or not key or not model:
+    if not base or not KEY_POOL.keys or not model:
         raise ApiError("Chưa điền đủ URL, khoá API và model", "fatal")
     attempt = 0
     while True:
         attempt += 1
+        key_idx, key = KEY_POOL.acquire_key(s.get("rpm", 5), stop)
         try:
-            LIMITER.acquire(s.get("rpm", 0), stop)
             if flavor == "google":
                 url = f"{base}/models/{model}:generateContent?key={urllib.parse.quote(key)}"
                 payload = {"systemInstruction": {"parts": [{"text": system}]},
@@ -317,16 +479,29 @@ def generate(system, user, timeout=300, stop=None, on_retry=None, max_attempts=N
                     raise ApiError("Model từ chối đoạn này (content_filter)", "content")
             if not text.strip():
                 raise ApiError("API trả về nội dung rỗng")
-            LIMITER.on_success()
+            KEY_POOL.on_success(key)
             return text.strip(), tin, tout
         except ApiError as exc:
+            if exc.kind == "key_fatal":
+                has_more = KEY_POOL.on_fatal_key(key, str(exc))
+                if has_more:
+                    if on_retry:
+                        on_retry(attempt, ApiError(f"Key #{key_idx + 1} lỗi → tự đổi key khác ({str(exc)[:80]})"), 1)
+                    if max_attempts and attempt >= max_attempts:
+                        raise
+                    continue
+                raise ApiError(f"Tất cả {len(KEY_POOL.keys)} API key đều lỗi / hết hạn mức. Lỗi cuối: {exc}",
+                               "fatal", exc.code) from None
             if exc.kind != "retry" or (max_attempts and attempt >= max_attempts):
                 raise
             wait = max(1, int(s.get("retry_seconds", 5) or 5))
             if exc.code == 429:
-                LIMITER.cooldown(wait)
+                KEY_POOL.on_cooldown(key, wait)
                 exc.note = learn_limit(str(exc))
-                LIMITER.on_429()
+                if KEY_POOL.healthy_count() > 1:
+                    if on_retry:
+                        on_retry(attempt, exc, 1)
+                    continue
             if on_retry:
                 on_retry(attempt, exc, wait)
             end = time.time() + wait
@@ -539,6 +714,9 @@ def run_job(job):
     update(job, status="running", started=time.time(), stage="Đang đọc bản chép lời", progress=0.0, error=None)
     awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])   # máy không ngủ khi đang dịch
     try:
+        KEY_POOL.sync_keys(get_keys())
+        if KEY_POOL.healthy_count() == 0:
+            KEY_POOL.reset_errors()
         src = Path(job["src"])
         head, blocks = parse_transcript(src.read_text(encoding="utf-8"))
         if not blocks:
@@ -555,7 +733,7 @@ def run_job(job):
         results = [load_cached(model, chunk, pairs) for chunk in chunks]
         reused = sum(r is not None for r in results)
         todo = [i for i, r in enumerate(results) if r is None]
-        workers = max(1, min(16, int(settings().get("parallel", 3)), max(1, len(todo))))
+        workers = max(1, min(24, int(settings().get("parallel", 8)), max(1, len(todo))))
         started = time.time()
         (CTX["app"] / "work").mkdir(exist_ok=True)
         update(job, workers=workers, reused=reused, retry_note="", chunks_done=reused,
@@ -640,7 +818,10 @@ def list_transcripts():
     if not root.is_dir():
         return out
     for md in sorted(root.rglob("*.md")):
-        if md.stem.endswith("_VI") or "_VI_v" in md.stem:
+        if md.stem.endswith("_VI") or "_VI_v" in md.stem or md.name.upper() == "INDEX_M1.MD":
+            continue
+        rel_parts = md.relative_to(root).parts
+        if any(p.startswith((".", "_Archive")) for p in rel_parts[:-1]):
             continue
         try:
             text = md.read_text(encoding="utf-8")
@@ -664,7 +845,8 @@ def create_jobs(paths, subjects_by_code=None):
     root = Path(CTX["cfg"]["docs_root"]).resolve()
     created = []
     s = settings()
-    if not s["api_key"] or not s["model"]:
+    keys = get_keys()
+    if not keys or not s["model"]:
         raise ValueError("Chưa nạp model và khoá API ở phần Cài đặt dịch")
     with LOCK:
         for p in paths:
@@ -688,18 +870,23 @@ def create_jobs(paths, subjects_by_code=None):
 
 def public_state():
     s = settings()
+    keys = get_keys()
+    KEY_POOL.sync_keys(keys)
     with LOCK:
         jobs = sorted(JOBS.values(), key=lambda j: j["created"], reverse=True)
         jobs = [{**j, "out_md_rel": CTX["rel_to_docs"](j["out_md"]),
                  "src_rel": CTX["rel_to_docs"](j["src"])} for j in jobs]
     return {"jobs": jobs,
             "settings": {"base_url": s["base_url"], "model": s["model"], "flavor": s.get("flavor", ""),
+                         "use_gemini_keys": bool(s.get("use_gemini_keys", True)),
                          "chunk_words": s["chunk_words"], "bilingual": s["bilingual"],
-                         "parallel": s.get("parallel", 3), "rpm": s.get("rpm", 5),
-                         "rpm_now": LIMITER.cur,
+                         "parallel": s.get("parallel", 8), "rpm": s.get("rpm", 5),
+                         "rpm_now": KEY_POOL.current_rpm(),
                          "models_seen": s.get("models_seen", []),
-                         "has_key": bool(s["api_key"]),
-                         "key_tail": s["api_key"][-4:] if s["api_key"] else ""}}
+                         "has_key": bool(keys),
+                         "key_tail": keys[0][-4:] if keys else "",
+                         "key_count": len(keys),
+                         "keys": KEY_POOL.snapshot()}}
 
 
 def save_settings(data):
@@ -708,6 +895,8 @@ def save_settings(data):
     for k in ("base_url", "model", "flavor"):
         if k in data:
             s[k] = (data[k] or "").strip()
+    if "use_gemini_keys" in data:
+        s["use_gemini_keys"] = bool(data["use_gemini_keys"])
     if data.get("api_key"):                     # ô trống = giữ khoá cũ
         s["api_key"] = data["api_key"].strip()
     if data.get("forget_key"):
@@ -717,7 +906,7 @@ def save_settings(data):
     if "chunk_words" in data:
         s["chunk_words"] = max(300, min(8000, int(data["chunk_words"] or 1100)))
     if "parallel" in data:
-        s["parallel"] = max(1, min(16, int(data["parallel"] or 1)))
+        s["parallel"] = max(1, min(24, int(data["parallel"] or 1)))
     if "rpm" in data:
         s["rpm"] = max(0, min(600, int(data["rpm"] or 0)))
     CTX["save_config"](cfg)
@@ -727,18 +916,40 @@ def save_settings(data):
 def refresh_models(data):
     s = settings()
     base = (data.get("base_url") or s["base_url"]).strip()
-    key = (data.get("api_key") or s["api_key"]).strip()
-    if not key:
+    explicit_key = (data.get("api_key") or "").strip()
+    flavor_hint = (data.get("flavor") or guess_flavor(base) or s.get("flavor") or "").strip()
+    if explicit_key:
+        candidates = [explicit_key]
+    elif s.get("use_gemini_keys", True) and (flavor_hint or "google") == "google":
+        candidates = gemini_transcribe.get_api_keys((CTX.get("cfg") or {}).get("gemini"))
+    else:
+        candidates = get_keys()
+    if not candidates:
         raise ValueError("Chưa có khoá API")
-    flavor, names = list_models(base, key, (data.get("flavor") or s.get("flavor") or "").strip())
-    if base.rstrip("/") != s["base_url"] or key != s["api_key"]:
-        with LIMITER.lock:               # nhà cung cấp mới: bỏ mức hãm và lịch sử gọi của nhà cung cấp cũ
-            LIMITER.times.clear()
-            LIMITER.cur = LIMITER.ceiling = None
-            LIMITER.pause_until = LIMITER.last_429 = LIMITER.last_drop = LIMITER.last_raise = 0.0
-    s.update(base_url=base.rstrip("/"), api_key=key, flavor=flavor, models_seen=names)
+
+    flavor, names, used_key, last_err = None, None, None, None
+    for k in candidates:
+        try:
+            flavor, names = list_models(base, k, (data.get("flavor") or s.get("flavor") or "").strip())
+            used_key = k
+            break
+        except ApiError as exc:
+            last_err = exc
+    if not names:
+        raise last_err or ApiError("Không đọc được danh sách model")
+
+    if explicit_key:
+        s["api_key"] = used_key
+    s.update(base_url=base.rstrip("/"), flavor=flavor, models_seen=names)
+    KEY_POOL.sync_keys(get_keys())
+    KEY_POOL.reset_errors()
     if s["model"] not in names:
-        pick = [n for n in names if "pro" in n.lower() and "3" in n] or [n for n in names if "pro" in n.lower()]
+        pick = (
+            [n for n in names if n == "gemini-3.8-flash"]
+            or [n for n in names if "3.8" in n and "flash" in n.lower()]
+            or [n for n in names if "pro" in n.lower() and "3" in n]
+            or [n for n in names if "pro" in n.lower()]
+        )
         s["model"] = pick[0] if pick else names[0]
     CTX["save_config"](CTX["cfg"])
     return {"flavor": flavor, "models": names, "model": s["model"]}
@@ -749,10 +960,13 @@ def test_call(data):
     if data.get("model"):
         settings()["model"] = data["model"].strip()
         CTX["save_config"](CTX["cfg"])
+    KEY_POOL.sync_keys(get_keys())
+    if KEY_POOL.healthy_count() == 0:
+        KEY_POOL.reset_errors()
     demo = ("`[00:00]` Bon, aujourd'hui on va parler des arbres de décision et de l'entropie. "
             "Vous verrez que c'est un algorithme assez simple.")
     t0 = time.time()
     text, tin, tout = generate(SYSTEM_PROMPT, f"MÔN: thử kết nối\n\nPHẦN CẦN DỊCH — 1 đoạn\n\n{demo}",
-                               timeout=120, max_attempts=3)
+                               timeout=120, max_attempts=5)
     return {"ok": True, "seconds": round(time.time() - t0, 1), "text": text[:600],
             "tokens_in": tin, "tokens_out": tout, "model": settings()["model"]}

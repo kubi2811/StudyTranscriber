@@ -145,14 +145,41 @@ def remove_api_key(gcfg, index):
 
 
 class GeminiKeyPool:
-    """Thread-safe pool of Gemini API keys with automatic failover on key/quota errors."""
+    """Thread-safe pool of Gemini API keys supporting parallel execution and automatic failover."""
 
     def __init__(self, keys, on_switch=None):
         self.keys = parse_api_keys(keys)
         self._lock = threading.RLock()
-        self._states = {k: {"status": "standby", "error": ""} for k in self.keys}
+        self._states = {k: {"status": "standby", "error": "", "done": 0} for k in self.keys}
+        self._windows = {k: [] for k in self.keys}
+        self._rr = 0
         self._active_idx = 0 if self.keys else None
         self._on_switch = on_switch
+
+    def add_keys(self, raw):
+        incoming = parse_api_keys(raw)
+        if not incoming:
+            return []
+        with self._lock:
+            added = []
+            for k in incoming:
+                if k not in self._states:
+                    self.keys.append(k)
+                    self._states[k] = {"status": "standby", "error": "", "done": 0}
+                    self._windows[k] = []
+                    added.append(k)
+            if self._active_idx is None and self.keys:
+                self._active_idx = 0
+            return added
+
+    def healthy_count(self):
+        with self._lock:
+            return sum(1 for k in self.keys if self._states[k]["status"] != "error")
+
+    def is_healthy(self, key):
+        with self._lock:
+            st = self._states.get(key)
+            return bool(st and st["status"] != "error")
 
     def get_active(self):
         with self._lock:
@@ -177,13 +204,72 @@ class GeminiKeyPool:
                 key_error=True,
             )
 
+    def reserve_key(self, est_tokens=15000, pace_window=62.0, tpm_limit=90000, cancel_check=None, on_wait=None):
+        """Pick the least-loaded healthy key (round-robin tie-break) with TPM headroom and reserve a slot."""
+        while True:
+            if cancel_check and cancel_check():
+                raise CancelledError()
+            wait_s = 0.0
+            wait_idx = None
+            wait_key = ""
+            with self._lock:
+                if not self.keys:
+                    raise GeminiError("Chưa cấu hình API key Gemini", status=401, retryable=False, key_error=True)
+                healthy = [(i, k) for i, k in enumerate(self.keys) if self._states[k]["status"] != "error"]
+                if not healthy:
+                    raise GeminiError(
+                        f"Tất cả {len(self.keys)} API key Gemini đều lỗi / hết hạn mức.",
+                        status=401,
+                        retryable=False,
+                        key_error=True,
+                    )
+                now_m = time.monotonic()
+                for _, k in healthy:
+                    win = self._windows[k]
+                    win[:] = [(ts, tok) for ts, tok in win if now_m - ts < pace_window]
+
+                rotated = [item for item in healthy if item[0] >= self._rr] + [item for item in healthy if item[0] < self._rr]
+                best_idx, best_key = min(rotated, key=lambda item: sum(tok for _, tok in self._windows[item[1]]))
+                best_win = self._windows[best_key]
+                used = sum(tok for _, tok in best_win)
+                if not best_win or used + est_tokens <= tpm_limit:
+                    slot = [now_m, est_tokens]
+                    best_win.append(slot)
+                    self._rr = (best_idx + 1) % len(self.keys)
+                    self._active_idx = best_idx
+                    if self._states[best_key]["status"] == "standby":
+                        self._states[best_key]["status"] = "active"
+                    return best_idx, best_key, slot
+
+                earliest = None
+                for idx, k in rotated:
+                    win = self._windows[k]
+                    if not win:
+                        continue
+                    w = max(0.5, pace_window - (now_m - win[0][0]) + 0.3)
+                    if earliest is None or w < earliest:
+                        earliest = w
+                        wait_idx = idx
+                        wait_key = k
+                wait_s = earliest if earliest is not None else 1.0
+
+            if on_wait and wait_idx is not None:
+                on_wait(wait_s, wait_idx, mask_api_key(wait_key))
+            _sleep_cancel(min(1.0, wait_s), cancel_check)
+
+    def update_slot(self, key, slot, actual_tokens):
+        with self._lock:
+            if slot is not None:
+                slot[0] = time.monotonic()
+                slot[1] = max(slot[1], int(actual_tokens or 0))
+
     def mark_ok(self, key):
         with self._lock:
             st = self._states.get(key)
             if not st or st["status"] == "error":
                 return
-            is_active = self._active_idx is not None and self.keys[self._active_idx] == key
-            st["status"] = "active" if is_active else "ok"
+            st["done"] = st.get("done", 0) + 1
+            st["status"] = "active"
             st["error"] = ""
 
     def mark_failed(self, key, reason):
@@ -193,10 +279,11 @@ class GeminiKeyPool:
             st = self._states.get(key)
             if st is None:
                 return any(s["status"] != "error" for s in self._states.values())
-            was_active = self._active_idx is not None and self.keys[self._active_idx] == key
+            old_idx = self.keys.index(key) if key in self.keys else 0
             already_error = st["status"] == "error"
             st["status"] = "error"
             st["error"] = str(reason)[:240]
+            self._windows[key] = []
 
             next_idx = None
             for idx, k in enumerate(self.keys):
@@ -205,19 +292,15 @@ class GeminiKeyPool:
                     break
             has_more = next_idx is not None
 
-            if was_active and not already_error:
-                old_idx = self._active_idx
+            if not already_error and next_idx is not None:
+                new_key = self.keys[next_idx]
+                if self._states[new_key]["status"] == "standby":
+                    self._states[new_key]["status"] = "active"
+                if self._on_switch:
+                    cb_args = (old_idx, mask_api_key(key), str(reason), next_idx, mask_api_key(new_key))
+
+            if self._active_idx is None or self._states[self.keys[self._active_idx]]["status"] == "error":
                 self._active_idx = next_idx
-                if next_idx is not None:
-                    new_key = self.keys[next_idx]
-                    if self._states[new_key]["status"] == "standby":
-                        self._states[new_key]["status"] = "active"
-                    if self._on_switch:
-                        cb_args = (old_idx, mask_api_key(key), str(reason), next_idx, mask_api_key(new_key))
-            elif self._active_idx is not None and self._states[self.keys[self._active_idx]]["status"] == "error":
-                self._active_idx = next_idx
-                if next_idx is not None and self._states[self.keys[next_idx]]["status"] == "standby":
-                    self._states[self.keys[next_idx]]["status"] = "active"
 
         if cb_args:
             try:
@@ -237,6 +320,7 @@ class GeminiKeyPool:
                     "tail": k[-4:],
                     "status": st["status"],
                     "error": st["error"],
+                    "done": st.get("done", 0),
                 })
             return out
 
@@ -502,7 +586,8 @@ def test_api_key(api_key, model=DEFAULT_MODEL):
 
 def transcribe_chunk_gemini(chunk_path, base_offset, src_index, api_key=None, custom_vocab=None,
                             language_codes=("fr-FR",), mode_type="verbatim", model=DEFAULT_MODEL,
-                            cancel_check=None, status_cb=None, max_retries=None, key_pool=None):
+                            cancel_check=None, status_cb=None, max_retries=None, key_pool=None,
+                            preferred_key=None):
     """Upload one MP3 chunk, call Gemini Transcribe 1 with persistent retry (when max_retries is None), and return (segments, usage_dict)."""
     if cancel_check and cancel_check():
         raise CancelledError()
@@ -511,16 +596,22 @@ def transcribe_chunk_gemini(chunk_path, base_offset, src_index, api_key=None, cu
     file_name = None
     uploaded_with_key = None
     active_key = (api_key or "").strip() if api_key else None
+    active_key_idx = 0 if active_key else None
     retries_used = 0
     attempt = 0
     try:
         while max_retries is None or attempt <= max_retries:
             if cancel_check and cancel_check():
                 raise CancelledError()
-            if key_pool is not None:
-                _, active_key = key_pool.get_active()
+            if preferred_key is not None and (key_pool is None or key_pool.is_healthy(preferred_key[1])):
+                active_key_idx, active_key = preferred_key
+            elif key_pool is not None:
+                active_key_idx, active_key, _ = key_pool.reserve_key(cancel_check=cancel_check)
             elif not active_key:
                 raise GeminiError("Chưa cấu hình API key Gemini", status=401, retryable=False, key_error=True)
+
+            if status_cb and active_key:
+                status_cb(f"key:{active_key_idx if active_key_idx is not None else 0}:{mask_api_key(active_key)}")
 
             if file_uri and uploaded_with_key and uploaded_with_key != active_key:
                 delete_file(file_name, uploaded_with_key)
@@ -566,6 +657,8 @@ def transcribe_chunk_gemini(chunk_path, base_offset, src_index, api_key=None, cu
                     "input_tokens": int(usage.get("total_input_tokens") or 0),
                     "output_tokens": int(usage.get("total_output_tokens") or 0),
                     "retries": retries_used,
+                    "key_index": active_key_idx,
+                    "key_mask": mask_api_key(active_key),
                 }
                 if key_pool is not None:
                     key_pool.mark_ok(active_key)
@@ -578,6 +671,7 @@ def transcribe_chunk_gemini(chunk_path, base_offset, src_index, api_key=None, cu
                     file_uri = None
                     file_name = None
                     uploaded_with_key = None
+                    preferred_key = None
                     has_more = key_pool.mark_failed(active_key, str(e))
                     if has_more:
                         if status_cb:

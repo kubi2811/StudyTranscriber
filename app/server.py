@@ -5,6 +5,7 @@ saved in M1 Doc/<subject>/<CM|TD>/.
 Start with "Mở StudyTranscriber.command" (or: venv/bin/python app/server.py), then open
 http://127.0.0.1:8765. Everything runs on this Mac; nothing is uploaded anywhere.
 """
+import concurrent.futures
 import html
 import json
 import os
@@ -573,13 +574,19 @@ def _run_job_gemini(job, work):
         offset += sum(c["duration"] for c in chunks)
 
     total = sum(p["duration"] for p in plan) or 1.0
-    segments, done_sec, t0 = [], 0.0, time.time()
-    sent_windows = {}
+    parallel_per_key = max(1, min(6, int(gcfg.get("backfill_parallel", 3))))
+    max_workers = max(1, min(12, len(plan), parallel_per_key * max(1, len(keys))))
+    chunk_results = [None] * len(plan)
+    done_sec = 0.0
+    done_chunks = 0
+    t0 = time.time()
+    job_lock = threading.Lock()
     usage_total = {"input_tokens": 0, "output_tokens": 0, "retries": 0, "vocab_count": len(vocab)}
     update(job, audio_sec=total, chunks_total=len(plan), chunks_done=0, usage=usage_total,
-           stage=f"Đang gửi khúc 1/{len(plan)} lên Gemini ({len(vocab)} từ khoá)")
+           stage=f"Đang gửi {len(plan)} khúc lên Gemini ({max_workers} luồng · {len(keys)} key · {len(vocab)} từ khoá)")
 
-    for k, item in enumerate(plan):
+    def _one(k, item):
+        nonlocal done_sec, done_chunks
         if job.get("cancel"):
             raise Cancelled()
         cache_file = work / f"gem_chunk_{k:03d}.json"
@@ -589,26 +596,18 @@ def _run_job_gemini(job, work):
             u = cached["usage"]
         else:
             est_tokens = int(item["duration"] * 25)
-            key_idx, _ = key_pool.get_active()
-            win = sent_windows.setdefault(key_idx, [])
-            while win:
-                now_m = time.monotonic()
-                win[:] = [(ts, tok) for ts, tok in win if now_m - ts < pace_window]
-                if not win or sum(tok for _, tok in win) + est_tokens <= 90000:
-                    break
-                wait_s = max(1, int(pace_window - (now_m - win[0][0])) + 1)
-                update(job, stage=f"Đang chờ giãn nhịp TPM ({wait_s}s) · khúc {k + 1}/{len(plan)}")
-                time.sleep(1.0)
+            key_idx, active_key, slot = key_pool.reserve_key(
+                est_tokens,
+                pace_window=pace_window,
+                cancel_check=lambda: bool(job.get("cancel")),
+            )
 
             def on_status(st, idx=k):
                 st_str = str(st)
-                label = {
-                    "uploading": f"Đang tải khúc {idx + 1}/{len(plan)} lên Gemini…",
-                    "transcribing": f"Gemini đang chép lời khúc {idx + 1}/{len(plan)}…",
-                }.get(st_str)
-                if not label and st_str.startswith("retry:"):
+                label = None
+                if st_str.startswith("retry:"):
                     label = f"Gemini tạm bận, thử lại sau {st_str.split(':')[1]} (khúc {idx + 1}/{len(plan)})…"
-                elif not label and st_str.startswith("switch_key:"):
+                elif st_str.startswith("switch_key:"):
                     label = f"API key lỗi/hết hạn mức, tự đổi sang key dự phòng (khúc {idx + 1}/{len(plan)})…"
                 if label:
                     update(job, stage=label)
@@ -618,28 +617,59 @@ def _run_job_gemini(job, work):
                     item["path"], item["offset"], item["src"], None,
                     custom_vocab=vocab, mode_type=mode_type, model=model_name,
                     cancel_check=lambda: bool(job.get("cancel")), status_cb=on_status,
-                    max_retries=None, key_pool=key_pool,
+                    max_retries=None, key_pool=key_pool, preferred_key=(key_idx, active_key),
                 )
             except gemini_transcribe.CancelledError as exc:
                 raise Cancelled() from exc
 
-            cache_file.write_text(json.dumps({"segments": new, "usage": u}, ensure_ascii=False), encoding="utf-8")
-            sent_windows.setdefault(key_idx, []).append((time.monotonic(), max(est_tokens, u.get("input_tokens") or est_tokens)))
+            key_pool.update_slot(active_key, slot, u.get("input_tokens") or est_tokens)
+            tmp = cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"segments": new, "usage": u}, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(cache_file)
 
-        usage_total["input_tokens"] += u.get("input_tokens", 0)
-        usage_total["output_tokens"] += u.get("output_tokens", 0)
-        usage_total["retries"] += u.get("retries", 0)
-        segments += new
-        done_sec += item["duration"]
-        elapsed = max(0.1, time.time() - t0)
-        preview = (job["preview"] + [f"[{fmt_clock(x['start'])}] {apply_fixes(x['text'], job['meta']['code'])}"
-                                     for x in new])[-40:]
-        (work / "partial.md").write_text(render_markdown(job, segments, final=False), encoding="utf-8")
-        update(job, chunks_done=k + 1, processed_sec=done_sec, progress=min(0.98, done_sec / total),
-               eta_sec=elapsed / done_sec * (total - done_sec), speed=done_sec / elapsed,
-               preview=preview, usage=dict(usage_total),
-               stage=f"Xong khúc {k + 1}/{len(plan)}" if k + 1 < len(plan) else "Đang lưu file .md và .docx")
-    return segments
+        with job_lock:
+            chunk_results[k] = new
+            done_chunks += 1
+            done_sec += item["duration"]
+            usage_total["input_tokens"] += u.get("input_tokens", 0)
+            usage_total["output_tokens"] += u.get("output_tokens", 0)
+            usage_total["retries"] += u.get("retries", 0)
+            ordered_segs = [seg for part in chunk_results if part for seg in part]
+            elapsed = max(0.1, time.time() - t0)
+            preview = [
+                f"[{fmt_clock(x['start'])}] {apply_fixes(x['text'], job['meta']['code'])}"
+                for x in ordered_segs[-40:]
+            ]
+            (work / "partial.md").write_text(render_markdown(job, ordered_segs, final=False), encoding="utf-8")
+            update(
+                job,
+                chunks_done=done_chunks,
+                processed_sec=done_sec,
+                progress=min(0.98, done_sec / total),
+                eta_sec=elapsed / done_sec * (total - done_sec) if done_sec > 0 else None,
+                speed=done_sec / elapsed,
+                preview=preview,
+                usage=dict(usage_total),
+                stage=(
+                    f"Đang chạy {max_workers} luồng · xong {done_chunks}/{len(plan)} khúc"
+                    if done_chunks < len(plan)
+                    else "Đang lưu file .md và .docx"
+                ),
+            )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_one, k, item) for k, item in enumerate(plan)]
+        try:
+            for fut in concurrent.futures.as_completed(futures):
+                fut.result()
+        except Exception:
+            for f in futures:
+                f.cancel()
+            if job.get("cancel"):
+                raise Cancelled()
+            raise
+
+    return [seg for part in chunk_results if part for seg in part]
 
 
 def run_job(job):
@@ -1010,11 +1040,14 @@ class Handler(BaseHTTPRequestHandler):
                     CFG["engine"] = eng
                     changed = True
                 g = CFG.setdefault("gemini", {})
+                hot_key_raw = None
                 if "gemini_api_key" in data:
                     nk = str(data["gemini_api_key"] or "").strip()
                     if nk:
-                        gemini_transcribe.add_api_keys(g, nk)
-                        changed = True
+                        added, _ = gemini_transcribe.add_api_keys(g, nk)
+                        if added:
+                            changed = True
+                            hot_key_raw = nk
                 if "gemini_chunk_minutes" in data:
                     cm = int(data["gemini_chunk_minutes"])
                     if cm < 0 or cm > 480:
@@ -1032,6 +1065,8 @@ class Handler(BaseHTTPRequestHandler):
                     changed = True
                 if changed:
                     save_config(CFG)
+                if hot_key_raw:
+                    backfill.notify_live_keys(hot_key_raw)
                 return self.send(public_state()["settings"])
             if path == "/api/gemini/test":
                 keys = gemini_transcribe.get_api_keys(CFG.get("gemini") or {})
