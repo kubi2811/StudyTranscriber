@@ -36,14 +36,14 @@ DEFAULTS = {
     "base_url": "https://generativelanguage.googleapis.com/v1beta",
     "api_key": "",
     "use_gemini_keys": True, # dùng chung dàn key Gemini ở trên khi chạy API Google
-    "model": "",
-    "flavor": "",            # "google" | "openai" | "" = tự dò
+    "model": "gemini-3.8-flash",
+    "flavor": "google",      # "google" | "openai" | "" = tự dò
     "chunk_words": 1100,     # ~7-8 phút bài giảng mỗi lần gọi
     "bilingual": True,       # kèm câu tiếng Pháp để đối chiếu
-    "parallel": 8,           # số lượt gọi API chạy cùng lúc
+    "parallel": 3,           # số lượt gọi API chạy cùng lúc
     "rpm": 5,                # trần số lượt gọi mỗi phút trên 1 key (0 = không giới hạn)
     "retry_seconds": 5,      # API bận / mất mạng: chờ bấy nhiêu giây rồi gọi lại, không bỏ cuộc
-    "models_seen": [],
+    "models_seen": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"],
 }
 
 SYSTEM_PROMPT = """Bạn là người dịch bài giảng đại học từ tiếng Pháp sang tiếng Việt cho một sinh viên Việt Nam đang học Master Informatique tại Université Lyon 1.
@@ -811,38 +811,47 @@ def worker():
 
 # ---------------------------------------------------------------- danh sách file & job
 
-def list_transcripts():
-    """Các bản chép lời tiếng Pháp trong M1 Doc, kèm trạng thái đã dịch hay chưa."""
-    root = Path(CTX["cfg"]["docs_root"])
+def list_transcripts(extra_dirs=None):
+    """Các bản chép lời tiếng Pháp trong thư mục xuất (và các thư mục tuỳ chọn khác)."""
+    roots = [Path(CTX["cfg"]["docs_root"])]
+    for d in (extra_dirs or ()):
+        if d:
+            roots.append(Path(d))
+    seen_files = set()
     out = []
-    if not root.is_dir():
-        return out
-    for md in sorted(root.rglob("*.md")):
-        if md.stem.endswith("_VI") or "_VI_v" in md.stem or md.name.upper() == "INDEX_M1.MD":
+    for root in roots:
+        if not root.is_dir():
             continue
-        rel_parts = md.relative_to(root).parts
-        if any(p.startswith((".", "_Archive")) for p in rel_parts[:-1]):
-            continue
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        body = text.split("\n---\n", 1)[-1]
-        words = len(re.findall(r"\w+", body))
-        if words < 200:
-            continue
-        vi = list(md.parent.glob(f"{md.stem}_VI*.md"))
-        out.append({"path": str(md), "name": md.name, "rel": CTX["rel_to_docs"](md),
-                    "folder": str(md.parent), "code": subject_code(md), "words": words,
-                    "minutes": len([1 for line in body.splitlines() if BLOCK_RE.match(line)]),
-                    "translated": [str(p) for p in vi],
-                    "modified": md.stat().st_mtime})
+        for md in sorted(root.rglob("*.md")):
+            rmd = md.resolve()
+            if rmd in seen_files:
+                continue
+            if md.stem.endswith("_VI") or "_VI_v" in md.stem or md.name.upper() == "INDEX_M1.MD":
+                continue
+            rel_parts = md.relative_to(root).parts
+            if any(p.startswith((".", "_Archive")) for p in rel_parts[:-1]):
+                continue
+            try:
+                text = md.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            body = text.split("\n---\n", 1)[-1]
+            words = len(re.findall(r"\w+", body))
+            if words < 50:
+                continue
+            seen_files.add(rmd)
+            vi = list(md.parent.glob(f"{md.stem}_VI*.md"))
+            out.append({"path": str(md), "name": md.name, "rel": CTX["rel_to_docs"](md),
+                        "folder": str(md.parent), "code": subject_code(md), "words": words,
+                        "minutes": len([1 for line in body.splitlines() if BLOCK_RE.match(line)]),
+                        "translated": [str(p) for p in vi],
+                        "modified": md.stat().st_mtime})
     out.sort(key=lambda x: x["modified"], reverse=True)
     return out
 
 
 def create_jobs(paths, subjects_by_code=None):
-    root = Path(CTX["cfg"]["docs_root"]).resolve()
+    home = Path.home().resolve()
     created = []
     s = settings()
     keys = get_keys()
@@ -851,12 +860,12 @@ def create_jobs(paths, subjects_by_code=None):
     with LOCK:
         for p in paths:
             src = Path(p).resolve()
-            if not src.is_file() or root not in src.parents or src.suffix != ".md":
+            if not src.is_file() or home not in src.parents or src.suffix != ".md":
                 raise ValueError(f"Không đọc được file: {p}")
             code = subject_code(src)
             name = (subjects_by_code or {}).get(code, "")
             job = {"id": uuid.uuid4().hex[:10], "created": time.time(), "src": str(src),
-                   "title": src.stem, "subject": f"{code} – {name}" if name else code,
+                   "title": src.stem, "subject": f"{code} – {name}" if name else (code or src.stem),
                    "out_md": str(reserve_output(src)), "bilingual": bool(s["bilingual"]),
                    "model": s["model"], "status": "queued", "stage": "Đang chờ", "progress": 0.0,
                    "preview": [], "notes": [], "tokens_in": 0, "tokens_out": 0}

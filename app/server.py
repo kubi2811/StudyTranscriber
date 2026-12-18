@@ -24,8 +24,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-import numpy as np
-
 import backfill
 import gemini_transcribe
 import translate
@@ -39,11 +37,11 @@ SR = 16000
 
 DEFAULT_CONFIG = {
     "port": 8765,
-    "docs_root": str(HOME / "Library/CloudStorage/OneDrive-Personal/M1 Doc"),
+    "docs_root": str(HOME / "Documents/StudyTranscriber_Output"),
     "voice_memos": str(HOME / "Library/Mobile Documents/com~apple~CloudDocs/Voice Memos"),
     "videos": str(HOME / "Movies"),   # nơi OBS lưu video
     "model": str(HOME / "Models/whisper-large-v3-mlx"),
-    "engine": "whisper",
+    "engine": "gemini",
     "gemini": {
         "api_key": "",
         "api_keys": [],
@@ -52,30 +50,25 @@ DEFAULT_CONFIG = {
         "use_glossary": True,
         "mode": "verbatim",
         "tpm_pace_seconds": 62,
+        "backfill_parallel": 3,
+    },
+    "translate": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "api_key": "",
+        "use_gemini_keys": True,
+        "model": "gemini-3.8-flash",
+        "flavor": "google",
+        "chunk_words": 1100,
+        "bilingual": True,
+        "parallel": 3,
+        "rpm": 5,
+        "retry_seconds": 5,
+        "models_seen": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"],
     },
     "chunk_seconds": 150,
     "auto_queue_new_memos": False,
-    # Mishearings seen across lectures; fixed after transcription (case-insensitive, whole words)
-    "term_fixes": {
-        "machine en ligne": "machine learning",
-        "machines en ligne": "machine learning",
-        "machine à ligne": "machine learning",
-        "deep leurning": "deep learning",
-        "courbe rock": "courbe ROC",
-        "courbe au roc": "courbe ROC",
-        "l'air sous la courbe": "l'aire sous la courbe",
-        "l'air sur la courbe": "l'aire sous la courbe",
-    },
-    "subject_term_fixes": {
-        "MIF04": {
-            "armes de décision": "arbres de décision",
-            "anthropie": "entropie",
-            "enthropie": "entropie",
-            "le génie de": "le Gini de",
-            "londorfing": "underfitting",
-            "self-ting": "self-training",
-        }
-    },
+    "term_fixes": {},
+    "subject_term_fixes": {},
 }
 
 
@@ -184,21 +177,30 @@ def guess_meta(filename, file_dt, subjects):
     return g
 
 
+def sanitize_stem(name):
+    s = re.sub(r'[\\/:*?"<>|]+', "_", str(name or "")).strip(" .")
+    s = re.sub(r"\s+", " ", s)
+    return s or f"transcript_{date.today().isoformat()}"
+
+
 def target_folder(meta):
     if meta.get("folder"):
         return Path(meta["folder"])
-    subj = subject_by_code(meta["code"])
-    base = Path(CFG["docs_root"]) / subj["dir"] / ("TD" if meta["type"] in ("TD", "TP") else "CM")
-    if meta.get("num"):
-        for name in (f"{meta['type']}{int(meta['num']):02d}", f"{meta['type']}{int(meta['num'])}"):
-            if (base / name).is_dir():   # one sub-folder per session, e.g. CM/CM01
-                return base / name
-    return base
+    code = meta.get("code")
+    subj = subject_by_code(code) if code else None
+    if subj:
+        base = Path(CFG["docs_root"]) / subj["dir"] / ("TD" if meta.get("type") in ("TD", "TP") else "CM")
+        if meta.get("num"):
+            for name in (f"{meta['type']}{int(meta['num']):02d}", f"{meta['type']}{int(meta['num'])}"):
+                if (base / name).is_dir():
+                    return base / name
+        return base
+    return Path(CFG["docs_root"])
 
 
 def list_folders(code):
     """The subject folder and its sub-folders (3 levels), for the "Lưu vào" picker."""
-    subj = subject_by_code(code)
+    subj = subject_by_code(code) if code else None
     if not subj:
         return []
     root = Path(CFG["docs_root"]) / subj["dir"]
@@ -210,22 +212,26 @@ def list_folders(code):
 
 
 def clean_folder(value):
-    """A folder chosen on the page: it must exist, or sit inside M1 Doc (where it will be created)."""
+    """Accept any existing folder, or one under HOME / docs_root (created on demand)."""
     if not value:
         return None
     path = Path(value).expanduser().resolve()
-    if path.is_dir() or is_under(path, CFG["docs_root"]):
+    if path.is_dir() or is_under(path, CFG["docs_root"]) or is_under(path, HOME):
         return str(path)
     raise ValueError(f"Thư mục không tồn tại: {value}")
 
 
 def target_stem(meta):
-    stem = f"{meta['code']}_{meta['type']}"
-    if meta.get("num"):
-        stem += f"{int(meta['num']):02d}"
-    if meta.get("date"):
-        stem += f"_{meta['date']}"
-    return stem
+    if str(meta.get("custom_name") or "").strip():
+        return sanitize_stem(meta["custom_name"])
+    if meta.get("code"):
+        stem = f"{meta['code']}_{meta.get('type') or 'CM'}"
+        if meta.get("num"):
+            stem += f"{int(meta['num']):02d}"
+        if meta.get("date"):
+            stem += f"_{meta['date']}"
+        return sanitize_stem(stem)
+    return sanitize_stem(meta.get("fallback_stem") or "")
 
 
 def reserve_output(meta, taken=None, exclude_job=None):
@@ -288,6 +294,7 @@ def audio_duration(path):
 
 def load_audio(src, work, start=None, end=None):
     """start/end (seconds) keep only that part of the recording, e.g. one session out of a long video."""
+    import numpy as np
     wav = work / "tmp.wav"
     if start or end or Path(src).suffix.lower() in (".mkv", ".webm"):
         cmd = [ffmpeg_tool("ffmpeg"), "-nostdin", "-v", "error", "-y"]
@@ -308,6 +315,7 @@ def load_audio(src, work, start=None, end=None):
 
 def cut_points(audio, target_sec):
     """Split points about every target_sec, moved to the quietest 0.4 s nearby so words aren't cut."""
+    import numpy as np
     n, win, search = len(audio), int(0.4 * SR), int(15 * SR)
     cuts = [0]
     while n - cuts[-1] > target_sec * SR * 1.3:
@@ -375,16 +383,21 @@ def fmt_clock(sec):
 
 
 def render_markdown(job, segments, final):
-    meta, subj = job["meta"], subject_by_code(job["meta"]["code"])
-    title = f"{meta['type']}{int(meta['num']):02d}" if meta.get("num") else meta["type"]
+    meta = job["meta"]
+    code = meta.get("code") or ""
+    subj = subject_by_code(code) if code else None
+    if code:
+        title = f"{meta.get('type') or 'CM'}{int(meta['num']):02d}" if meta.get("num") else (meta.get("type") or "CM")
+        heading = f"# {code} – {subj['name'] if subj else ''} · {title}"
+    else:
+        heading = f"# {meta.get('custom_name') or Path(job['out_md']).stem}"
     sources = ", ".join(f"`{s['name']}` ({round((s.get('duration') or 0) / 60)} min)" for s in job["sources"])
     engine_label = "Gemini Transcribe 1 (API Google)" if job.get("engine") == "gemini" else "Whisper large-v3 (sur ce Mac)"
-    lines = [f"# {meta['code']} – {subj['name'] if subj else ''} · {title}", "",
-             f"- Date du cours : {meta.get('date') or 'inconnue'}",
+    lines = [heading, "",
+             f"- Date : {meta.get('date') or date.today().isoformat()}",
              f"- Enregistrement(s) : {sources}",
              f"- Retranscription automatique : {engine_label}, le {datetime.now():%d/%m/%Y à %H:%M}",
-             "- **Non relue** : les termes techniques et les chiffres peuvent contenir des erreurs. Pour une version "
-             "corrigée, ouvrir ce fichier dans le projet Claude « Study Master » et demander une relecture."]
+             "- **Non relue** : les termes techniques et les chiffres peuvent contenir des erreurs."]
     if not final:
         lines.append("- *Version provisoire : la retranscription est encore en cours.*")
     lines += ["", "---", ""]
@@ -476,18 +489,16 @@ def update(job, **fields):
 
 
 def create_jobs(items):
-    subjects = {s["code"] for s in list_subjects()}
     created, taken = [], set()
     with LOCK:
         for it in items:
-            if it.get("code") not in subjects:
-                raise ValueError(f"Chưa chọn môn hợp lệ cho {', '.join(Path(p).name for p in it.get('sources', []))}")
             if not it.get("sources"):
                 raise ValueError("Thiếu file ghi âm")
             sources = []
             for p in it["sources"]:
                 path = Path(p).resolve()
                 if not path.is_file() or not (is_under(path, CFG["voice_memos"]) or is_under(path, APP / "inbox")
+                                              or is_under(path, HOME)
                                               or (is_under(path, CFG["videos"]) and path.suffix.lower() in VIDEO_EXTS)):
                     raise ValueError(f"Không đọc được file: {p}")
                 source = {"path": str(path), "name": path.name, "size": path.stat().st_size,
@@ -498,16 +509,30 @@ def create_jobs(items):
                     if source["duration"]:
                         source["duration"] = min(end or source["duration"], source["duration"]) - start
                 sources.append(source)
-            meta = {"code": it["code"], "type": it.get("type") or "CM",
-                    "num": int(it["num"]) if str(it.get("num") or "").strip() else None,
-                    "date": it.get("date") or None, "folder": clean_folder(it.get("folder"))}
+            first_stem = Path(sources[0]["name"]).stem
+            # Strip random 8-hex upload prefix if file came from inbox/
+            if is_under(sources[0]["path"], APP / "inbox"):
+                first_stem = re.sub(r"^[0-9a-f]{8}_", "", first_stem)
+            custom_name = str(it.get("custom_name") or "").strip() or first_stem
+            meta = {
+                "code": str(it.get("code") or "").strip() or "",
+                "type": it.get("type") or "",
+                "num": int(it["num"]) if str(it.get("num") or "").strip() else None,
+                "date": it.get("date") or date.today().isoformat(),
+                "folder": clean_folder(it.get("folder")),
+                "custom_name": custom_name,
+                "fallback_stem": first_stem,
+            }
             out_md, renamed = reserve_output(meta, taken)
             taken.add(str(out_md))
-            job = {"id": uuid.uuid4().hex[:10], "created": time.time(), "sources": sources, "meta": meta,
-                   "engine": CFG.get("engine", "whisper"),
-                   "out_md": str(out_md), "out_docx": str(out_md.with_suffix(".docx")), "renamed": renamed,
-                   "status": "queued", "stage": "Đang chờ", "progress": 0.0, "preview": [],
-                   "audio_sec": sum(s["duration"] or 0 for s in sources)}
+            job = {
+                "id": uuid.uuid4().hex[:10], "created": time.time(), "sources": sources, "meta": meta,
+                "engine": CFG.get("engine", "gemini"),
+                "translate_after": bool(it.get("translate_after", True)),
+                "out_md": str(out_md), "out_docx": str(out_md.with_suffix(".docx")), "renamed": renamed,
+                "status": "queued", "stage": "Đang chờ", "progress": 0.0, "preview": [],
+                "audio_sec": sum(s["duration"] or 0 for s in sources),
+            }
             JOBS[job["id"]] = job
             created.append(job)
     save_state()
@@ -884,7 +909,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/translate/state":
             return self.send(translate.public_state())
         if path == "/api/translate/files":
-            return self.send(translate.list_transcripts())
+            with LOCK:
+                extra_dirs = {str(Path(j["out_md"]).parent) for j in JOBS.values() if j.get("out_md")}
+            return self.send(translate.list_transcripts(extra_dirs=extra_dirs))
         if path == "/api/backfill/state":
             return self.send(backfill.public_state())
         m = re.fullmatch(r"/api/translate/jobs/(\w+)/text", path)
@@ -936,17 +963,23 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/preview":
                 taken, out = set(), []
                 for it in data.get("items", []):
-                    if not subject_by_code(it.get("code")):
-                        out.append({"error": "Chọn môn"})
-                        continue
                     try:
                         folder = clean_folder(it.get("folder"))
                     except ValueError as exc:
                         out.append({"error": str(exc)})
                         continue
-                    meta = {"code": it["code"], "type": it.get("type") or "CM",
-                            "num": int(it["num"]) if str(it.get("num") or "").strip() else None,
-                            "date": it.get("date") or None, "folder": folder}
+                    custom_name = str(it.get("custom_name") or "").strip()
+                    if not custom_name and not it.get("code"):
+                        custom_name = f"transcript_{date.today().isoformat()}"
+                    meta = {
+                        "code": str(it.get("code") or "").strip(),
+                        "type": it.get("type") or "",
+                        "num": int(it["num"]) if str(it.get("num") or "").strip() else None,
+                        "date": it.get("date") or date.today().isoformat(),
+                        "folder": folder,
+                        "custom_name": custom_name,
+                        "fallback_stem": custom_name,
+                    }
                     md, renamed = reserve_output(meta, taken)
                     taken.add(str(md))
                     out.append({"folder_rel": rel_to_docs(md.parent), "folder_path": str(md.parent),
@@ -1021,7 +1054,10 @@ class Handler(BaseHTTPRequestHandler):
                 target = Path(data.get("path", ""))
                 with LOCK:
                     job_outputs = {p for j in JOBS.values() for p in (j["out_md"], j["out_docx"])}
-                if not (is_under(target, CFG["docs_root"]) or is_under(target, APP) or str(target) in job_outputs):
+                with translate.LOCK:
+                    tr_outputs = {p for j in translate.JOBS.values() for p in (j.get("out_md", ""), j.get("out_docx", ""), j.get("src", ""))}
+                if not (is_under(target, CFG["docs_root"]) or is_under(target, APP)
+                        or str(target) in job_outputs or str(target) in tr_outputs):
                     return self.fail("forbidden", HTTPStatus.FORBIDDEN)
                 if target.exists():
                     subprocess.run(["open", "-R", str(target)])
@@ -1093,6 +1129,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     for d in ("inbox", "work", "logs", "vocab"):
         (APP / d).mkdir(exist_ok=True)
+    Path(CFG["docs_root"]).mkdir(parents=True, exist_ok=True)
     load_state()
     translate.init(APP, CFG, save_config, markdown_to_docx, rel_to_docs)
     backfill.init(APP, CFG, save_config, render_markdown, markdown_to_docx, ffmpeg_tool, rel_to_docs, STATE_PATH)
